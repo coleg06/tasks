@@ -211,6 +211,36 @@ export function describeSessionLifecycle(label: string, open: () => Promise<Sess
       expect(await resolve(token, unavailable)).toBeNull();
     });
 
+    it('reads the stored session once on fresh activity and once more when renewal is due', async () => {
+      const token = await signed();
+      let sessionReads = 0;
+      const activityEnv = {
+        ...env,
+        DB: {
+          prepare(query: string) {
+            if (query === 'SELECT * FROM browser_sessions WHERE id = ?') sessionReads++;
+            return env.DB.prepare(query);
+          },
+          batch: env.DB.batch.bind(env.DB),
+        },
+      };
+      const activity = () =>
+        app.request(`${ORIGIN}/api/tasks`, { headers: headers(token) }, activityEnv);
+      const fresh = await activity();
+      expect(fresh.status).toBe(200);
+      expect(fresh.headers.getSetCookie()).toEqual([]);
+      expect(sessionReads).toBe(1);
+
+      time(START + 3_600);
+      sessionReads = 0;
+      const due = await activity();
+      expect(due.status).toBe(200);
+      expect(
+        due.headers.getSetCookie().some((cookie) => cookie.startsWith(`${SESSION_COOKIE}=`)),
+      ).toBe(true);
+      expect(sessionReads).toBe(2);
+    });
+
     it('renews a valid authorized session while retaining its ID and authentication bound', async () => {
       const token = await signed();
       const original = await claims(token);

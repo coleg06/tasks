@@ -28,7 +28,7 @@ import type {
   TaskWorkspaceBackend,
 } from '../core/contracts';
 import type { Env } from '../env';
-import { type TaskView, taskViewFilter } from '../tasks/views';
+import { mcpTaskViews, type TaskView, taskViewFilter } from '../tasks/views';
 
 export type D1TaskBackendReads = TaskReadBackend;
 
@@ -149,7 +149,7 @@ type D1ProjectAssigneeRow = {
 };
 
 export type D1TaskApiListQuery = {
-  view: TaskView;
+  view: TaskView | 'mcp-union';
   search: string;
   project: string;
   sort: string;
@@ -629,17 +629,17 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
   async listTasksForApi(query: D1TaskApiListQuery, context: TaskAccessContext) {
     const userId = await this.userId(context);
     if (!userId) return [];
-    const rows = await this.taskRows(
-      {
-        view: query.view,
-        search: query.search,
-        project: query.project,
-        sort: query.sort,
-        hideAgentTasks: query.hideAgentTasks,
-        limit: 500,
-      },
-      userId,
-    );
+    // Keep the original per-view ordering and cap. Tool-level filters and the final
+    // limit run after the ordered union, so a single globally sorted LIMIT differs.
+    if (query.view === 'mcp-union') {
+      const statements = mcpTaskViews.flatMap((view) => {
+        const statement = this.taskRowsStatement({ ...query, view, limit: 500 }, userId);
+        return statement ? [statement] : [];
+      });
+      const batches = await this.db.batch<D1TaskRow>(statements);
+      return batches.flatMap(({ results }) => results.map((row) => publicD1Task(row)));
+    }
+    const rows = await this.taskRows({ ...query, view: query.view, limit: 500 }, userId);
     return rows.map((row) => publicD1Task(row));
   }
 
@@ -770,6 +770,11 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
   }
 
   private async taskRows(query: D1TaskRowQuery, userId: number, page?: D1TaskRowPage) {
+    const statement = this.taskRowsStatement(query, userId, page);
+    return statement ? (await statement.all<D1TaskRow>()).results : [];
+  }
+
+  private taskRowsStatement(query: D1TaskRowQuery, userId: number, page?: D1TaskRowPage) {
     const clauses = [D1_PROJECT_ACCESS];
     const values: unknown[] = [userId];
     if (!query.includeArchived) {
@@ -792,12 +797,12 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       clauses.push(viewFilter.sql);
       if (viewFilter.assignedToCurrentUser) values.push(userId);
     } else if (query.statuses) {
-      if (query.statuses.length === 0) return [];
+      if (query.statuses.length === 0) return null;
       clauses.push(`t.status IN (${query.statuses.map(() => '?').join(', ')})`);
       values.push(...query.statuses);
     }
     if (query.priorities) {
-      if (query.priorities.length === 0) return [];
+      if (query.priorities.length === 0) return null;
       const priorities = query.priorities.filter((value): value is TaskPriority => value !== null);
       const includesNull = query.priorities.includes(null);
       const filters: string[] = [];
@@ -817,7 +822,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
         values.push(assigneeUserId);
       } else {
         const assigneeEmail = emailPrincipalReference(query.assignee);
-        if (!assigneeEmail) return [];
+        if (!assigneeEmail) return null;
         clauses.push(
           `(${D1_NORMALIZED_ASSIGNEE_EMAIL} = ? COLLATE NOCASE
             OR (
@@ -845,8 +850,8 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
         values.push(tenantProfile.agent.email);
       }
     }
-    if (query.parent !== undefined && query.parent !== null) return [];
-    if (query.tags?.length) return [];
+    if (query.parent !== undefined && query.parent !== null) return null;
+    if (query.tags?.length) return null;
     if (query.dueBefore) {
       clauses.push('t.due_date <= ?');
       values.push(query.dueBefore);
@@ -886,10 +891,9 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     const limit = page?.limit ?? Math.max(1, Math.min(Math.trunc(query.limit ?? 500), 500));
     const queryLimit = page?.lookahead ? limit + 1 : limit;
     const rowOrder = page ? 't.seq DESC' : (selectedOrder ?? defaultOrder);
-    return (
-      await this.db
-        .prepare(
-          `SELECT ${D1_TASK_COLUMNS}
+    return this.db
+      .prepare(
+        `SELECT ${D1_TASK_COLUMNS}
            FROM tasks t
            JOIN projects p ON p.id = t.project_id
            JOIN workspaces w ON w.id = p.workspace_id
@@ -898,10 +902,8 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
            WHERE ${clauses.join(' AND ')}
            ORDER BY ${rowOrder}
            LIMIT ${queryLimit}`,
-        )
-        .bind(...values)
-        .all<D1TaskRow>()
-    ).results;
+      )
+      .bind(...values);
   }
 
   private async taskDetail(

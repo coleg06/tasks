@@ -1,3 +1,8 @@
+/** Only the embedded MCP caller can opt an internal request into the three-view union. */
+export const mcpTaskViewUnionRequests = new WeakSet<Request>();
+
+export const mcpTaskViews = ['open', 'backlog', 'completed'] as const;
+
 export type TaskView = 'open' | 'mine' | 'backlog' | 'completed' | 'all';
 
 export const taskViewKeys: TaskView[] = ['open', 'mine', 'backlog', 'completed', 'all'];

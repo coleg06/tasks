@@ -34,10 +34,7 @@ export function NewEventPage() {
   const options = useEventOptions(enabled && Boolean(bootstrap.data?.user));
   const create = useCreateEvent();
   const [error, setError] = useState('');
-  const [revealedStage, setRevealedStage] = useState(1);
   const pageRef = useRef<HTMLDivElement>(null);
-  const stageRefs = useRef<Array<HTMLElement | null>>([]);
-  const alignmentTimerRef = useRef<number | undefined>(undefined);
   const [input, setInput] = useState<EventIntake>({
     templateKey: 'standard',
     requestApprovalConfirmed: false,
@@ -95,65 +92,6 @@ export function NewEventPage() {
       setInput((current) => (current.ownerEmail ? current : { ...current, ownerEmail: email }));
     }
   }, [bootstrap.data?.user?.email]);
-
-  useEffect(() => {
-    if (revealedStage >= 4) return;
-
-    const page = pageRef.current;
-    const nextStageNumber = revealedStage + 1;
-    const nextStage = stageRefs.current[nextStageNumber];
-    if (!page || !nextStage) return;
-
-    const reduceMotion =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduceMotion) {
-      setRevealedStage(4);
-      return;
-    }
-
-    if (typeof IntersectionObserver === 'undefined') {
-      setRevealedStage(4);
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry?.isIntersecting) return;
-
-        observer.disconnect();
-        setRevealedStage((current) => Math.max(current, nextStageNumber));
-
-        alignmentTimerRef.current = window.setTimeout(() => {
-          const pageRect = page.getBoundingClientRect();
-          const stageRect = nextStage.getBoundingClientRect();
-          page.scrollTo({
-            top: Math.max(0, page.scrollTop + stageRect.top - pageRect.top - 16),
-            behavior: 'smooth',
-          });
-        }, 80);
-      },
-      {
-        root: page,
-        rootMargin: '0px 0px -12% 0px',
-        threshold: 0.5,
-      },
-    );
-
-    observer.observe(nextStage);
-    return () => {
-      observer.disconnect();
-    };
-  }, [revealedStage]);
-
-  useEffect(
-    () => () => {
-      if (alignmentTimerRef.current !== undefined) {
-        window.clearTimeout(alignmentTimerRef.current);
-      }
-    },
-    [],
-  );
 
   function scrollToFormStart() {
     const reduceMotion =
@@ -254,7 +192,7 @@ export function NewEventPage() {
           </label>
         </section>
 
-        <section className="event-request-section event-request-stage is-initial is-revealed">
+        <section className="event-request-section">
           <header>
             <span>1</span>
             <div>
@@ -669,14 +607,7 @@ export function NewEventPage() {
           ) : null}
         </section>
 
-        <section
-          className={`event-request-section event-request-stage ${
-            revealedStage >= 2 ? 'is-revealed' : 'is-pending'
-          }`}
-          ref={(element) => {
-            stageRefs.current[2] = element;
-          }}
-        >
+        <section className="event-request-section">
           <header>
             <span>2</span>
             <div>
@@ -789,14 +720,7 @@ export function NewEventPage() {
           ) : null}
         </section>
 
-        <section
-          className={`event-request-section event-request-stage ${
-            revealedStage >= 3 ? 'is-revealed' : 'is-pending'
-          }`}
-          ref={(element) => {
-            stageRefs.current[3] = element;
-          }}
-        >
+        <section className="event-request-section">
           <header>
             <span>3</span>
             <div>
@@ -965,14 +889,7 @@ export function NewEventPage() {
           </label>
         </section>
 
-        <footer
-          className={`event-request-actions event-request-final-stage ${
-            revealedStage >= 4 ? 'is-revealed' : 'is-pending'
-          }`}
-          ref={(element) => {
-            stageRefs.current[4] = element;
-          }}
-        >
+        <footer className="event-request-actions">
           <div className="event-request-final-copy">
             <span className="event-request-stage-number">4</span>
             <div>

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.1
+
+- Patch cross-spawn command argument handling in shared build dependencies.
+- Continuously scan central container image outputs and retain vulnerability evidence.
+
 ## 1.13.0
 
 - Standardize the tenant build base on Terraform 1.17.2 and remove the OpenTofu binary.

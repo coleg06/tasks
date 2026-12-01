@@ -5,6 +5,7 @@ import { TASKS_RELEASE_VERSION } from '../../shared/version';
 import type { Env } from '../env';
 import { publicOrigin } from '../runtime/identity-config';
 import { tenantRuntimeAdapters } from '../runtime/tenant-adapters';
+import { mcpTaskViewUnionRequests } from '../tasks/views';
 import type { McpClientIdentity } from './auth';
 import { MCP_AGENT_EMAIL, MCP_CLIENT_HEADER, MCP_GATEWAY_HEADER } from './auth';
 import {
@@ -86,11 +87,18 @@ export function createMcpApiCaller(
   const authorization = request.headers.get('Authorization');
   const clientToken = request.headers.get(MCP_CLIENT_HEADER);
   const origin = new URL(request.url).origin;
-  return (path, init = {}) => {
+  const call = (path: string, init: RequestInit = {}, acrossTaskViews = false) => {
     const headers = new Headers(init.headers);
     headers.set(MCP_GATEWAY_HEADER, gatewayToken);
     if (authorization) headers.set('Authorization', authorization);
     if (clientToken) headers.set(MCP_CLIENT_HEADER, clientToken);
-    return Promise.resolve(appRequest(new URL(path, origin), { ...init, headers }));
+    const url = new URL(path, origin);
+    if (!acrossTaskViews) return Promise.resolve(appRequest(url, { ...init, headers }));
+    const internalRequest = new Request(url, { headers });
+    mcpTaskViewUnionRequests.add(internalRequest);
+    return Promise.resolve(appRequest(internalRequest));
   };
+  return Object.assign(call, {
+    listAcrossTaskViews: (path: string) => call(path, undefined, true),
+  });
 }

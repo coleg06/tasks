@@ -28,7 +28,7 @@ import type { SqlStatement } from '../platform/ports';
 import { isHostedEmail } from '../runtime/identity-config';
 import { projectSettingsPatchSchema, taskMutationSchema, taskPatchSchema } from '../shared/schemas';
 import { sortKey, taskAssignmentNotification, taskKeyForCreation } from './service';
-import { normalizeTaskView } from './views';
+import { mcpTaskViewUnionRequests, normalizeTaskView } from './views';
 
 export type { TaskAppEnv, TaskIdentity } from '../app-env';
 export { requireTasksSession } from '../identity/context';
@@ -407,7 +407,13 @@ export async function listTasks(context: AppContext) {
   const requestedSort = (context.req.query('sort') ?? '').trim();
   const hideAgentTasks = context.req.query('hideAgent') === '1';
   const tasks = await taskReadBackend(context).listTasksForApi(
-    { view, search: query, project, sort: requestedSort, hideAgentTasks },
+    {
+      view: mcpTaskViewUnionRequests.has(context.req.raw) ? 'mcp-union' : view,
+      search: query,
+      project,
+      sort: requestedSort,
+      hideAgentTasks,
+    },
     taskAccessContext(identity),
   );
   return context.get('mobileAdapter') ? context.json({ tasks }) : context.json({ tasks, view });

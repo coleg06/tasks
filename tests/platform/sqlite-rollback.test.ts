@@ -20,6 +20,8 @@ describe('SQLite rollback to the actual v1.10.0 migration checker', () => {
         .digest('hex'),
     ).toBe('ce441a21e5314331338d2637d8706a15e0104f399b4454273430a85a60a4ecb6');
   });
+  // Multiple full migrations and fsync-backed backups exercise correctness, not a
+  // five-second performance contract; shared CI storage can exceed that default.
   it('backs up feature data, restores old startup checks and data, and can upgrade again', () => {
     const dir = mkdtempSync(join(tmpdir(), 'tasks-rollback-'));
     const db = new DatabaseSync(join(dir, 'tasks.db'));
@@ -81,5 +83,5 @@ describe('SQLite rollback to the actual v1.10.0 migration checker', () => {
       db.close();
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

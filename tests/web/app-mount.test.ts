@@ -488,7 +488,7 @@ describe('application mount', () => {
     expect(stageFilter?.value).toBe('approval');
   });
 
-  it('renders the simplified event request with conditional creative and facility details', async () => {
+  it('submits the event request without a scroll trigger and shows conditional details', async () => {
     class IntersectionObserverStub {
       disconnect() {
         return undefined;
@@ -508,8 +508,14 @@ describe('application mount', () => {
     }
 
     vi.stubGlobal('IntersectionObserver', IntersectionObserverStub);
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url === '/api/events' && init?.method === 'POST') {
+        return Response.json({ event: { key: 'EVT-1' } }, { status: 201 });
+      }
+      if (url === '/api/events/EVT-1') {
+        return Response.json({ error: 'not found' }, { status: 404 });
+      }
       const body = url.startsWith('/api/bootstrap')
         ? {
             authConfigured: true,
@@ -558,9 +564,6 @@ describe('application mount', () => {
     expect(container.textContent).toContain('Photography coverage during the event.');
     expect(container.textContent).not.toContain('These details stay connected to every task');
     expect(container.textContent).not.toContain('human-designed');
-    expect(container.querySelectorAll('.event-request-stage.is-revealed')).toHaveLength(1);
-    expect(container.querySelectorAll('.event-request-stage.is-pending')).toHaveLength(2);
-    expect(container.querySelector('.event-request-final-stage.is-pending')).not.toBeNull();
     expect(container.textContent).toContain('Event owner');
     expect(container.textContent).toContain(
       `Coordinating ${tenantEventVocabulary(tenantProfile).ministryLabel.toLowerCase()}`,
@@ -612,6 +615,44 @@ describe('application mount', () => {
     expect(
       fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/events/plan-preview')),
     ).toBe(false);
+
+    const formValues = [
+      ['input[placeholder="Spring community picnic"]', 'Spring picnic'],
+      ['input[list="coordinating-ministries"]', 'Outreach'],
+      ['textarea[placeholder^="Describe the event"]', 'Bring the community together'],
+      ['input[placeholder="Who should attend or respond?"]', 'Neighbors'],
+    ] as const;
+    for (const [selector, value] of formValues) {
+      const field = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
+      expect(field).not.toBeNull();
+      const prototype =
+        field instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+      const setValue = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+      await act(async () => {
+        setValue?.call(field, value);
+        field?.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    }
+
+    const submitButton = container.querySelector<HTMLButtonElement>(
+      '.event-request-actions button',
+    );
+    expect(submitButton?.textContent).toContain('Create event request');
+    expect(submitButton?.closest('.is-pending')).toBeNull();
+    expect(submitButton?.disabled).toBe(false);
+    await act(async () => submitButton?.click());
+    await settle(() => router.state.location.pathname === '/events/EVT-1');
+    const request = fetchMock.mock.calls.find(
+      ([url, init]) => url === '/api/events' && init?.method === 'POST',
+    );
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+      title: 'Spring picnic',
+      ministry: 'Outreach',
+      purpose: 'Bring the community together',
+      audience: 'Neighbors',
+    });
   });
 
   it('shows assigned event-project work in the existing My Tasks list', async () => {

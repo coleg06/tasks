@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { TaskDomainCapabilities, TaskPrincipal, TaskRecord } from '../shared/task-domain';
 import type {
   ResolvedIdentity,
@@ -284,6 +284,39 @@ describe('versioned task-service API', () => {
     });
     const missing = await api.request('/tasks/unknown', {}, fakeEnv);
     expect(missing.status).toBe(404);
+  });
+
+  it('uses the combined lookup for detail while keeping authorization and not-found handling', async () => {
+    const source = backend();
+    const resolveTaskReference = vi.fn(source.resolveTaskReference);
+    const getTaskByReference = vi.fn<NonNullable<TaskReadBackend['getTaskByReference']>>(
+      async (reference, options, access) =>
+        source.getTask(reference === '#42' ? task.reference.native : reference, options, access),
+    );
+    const api = createTaskServiceApi({
+      async resolveIdentity(context) {
+        return context.req.header('X-Test-Authorized') ? identity : null;
+      },
+      createTaskReadBackend: () => ({ ...source, resolveTaskReference, getTaskByReference }),
+    });
+    const authorized = { headers: { 'X-Test-Authorized': '1' } };
+
+    expect((await api.request('/tasks/%2342', {}, fakeEnv)).status).toBe(401);
+    expect(getTaskByReference).not.toHaveBeenCalled();
+    const response = await api.request(
+      '/tasks/%2342?comments=true&history=false',
+      authorized,
+      fakeEnv,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ comments: [], task: { title: task.title } });
+    expect(getTaskByReference).toHaveBeenCalledExactlyOnceWith(
+      '#42',
+      { comments: true, history: false },
+      { identity },
+    );
+    expect((await api.request('/tasks/unknown', authorized, fakeEnv)).status).toBe(404);
+    expect(resolveTaskReference).not.toHaveBeenCalled();
   });
 
   it('exposes bounded principal and project directories only when supplied by the tenant', async () => {

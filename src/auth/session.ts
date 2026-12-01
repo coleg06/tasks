@@ -273,12 +273,22 @@ async function requireStoredSession(env: Env, session: SessionClaims): Promise<S
   return stored;
 }
 
+function isRenewalDue(session: BrowserSessionClaims, now: number) {
+  return !session.act && session.exp - now <= SESSION_IDLE_SECONDS - SESSION_RENEW_AFTER_SECONDS;
+}
+
+/** A signed token can skip renewal, but never authenticate or renew without stored-session validation. */
+export async function renewSessionToken(env: Env, token: string) {
+  const session = await readSessionClaims(env, token);
+  return isRenewalDue(session, nowSeconds()) ? renewSession(env, session) : null;
+}
+
 /** Renew only on successful browser activity, after rechecking the active user and authorization. */
 export async function renewSession(env: Env, session: BrowserSessionClaims) {
   const now = nowSeconds();
   await requireStoredSession(env, session);
   // Impersonation is never renewed. Ordinary activity renews at most once an hour.
-  if (session.act || session.exp - now > SESSION_IDLE_SECONDS - SESSION_RENEW_AFTER_SECONDS) {
+  if (!isRenewalDue(session, now)) {
     return null;
   }
   const user = await env.DB.prepare('SELECT id, email, status FROM users WHERE id = ?')

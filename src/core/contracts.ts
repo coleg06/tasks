@@ -234,6 +234,12 @@ export interface TaskReadBackend {
     context: TaskAccessContext,
   ): Promise<TaskReferenceResolution>;
   listTasks(query: TaskListQuery, context: TaskAccessContext): Promise<TaskPage>;
+  /** Optional detail lookup that resolves public references and checks read access in one operation. */
+  getTaskByReference?(
+    reference: string,
+    options: TaskGetOptions,
+    context: TaskAccessContext,
+  ): Promise<TaskReadResult | null>;
   getTask(
     reference: OpaqueReference,
     options: TaskGetOptions,

@@ -23,6 +23,7 @@ import type {
   TaskPatch,
   TaskPrincipalDirectoryQuery,
   TaskReadBackend,
+  TaskReadResult,
 } from '../core/contracts';
 import type { Env } from '../env';
 import { resolveTasksIdentity } from '../identity/context';
@@ -400,16 +401,21 @@ export function createTaskServiceApi(
       throw error;
     }
     const backend = dependencies.createTaskReadBackend(context.env);
-    const resolution = await backend.resolveTaskReference(context.req.param('reference'), access);
-    if (resolution.outcome === 'not-found') return context.json({ error: 'not_found' }, 404);
-    const result = await backend.getTask(
-      resolution.reference.native,
-      {
-        ...(comments !== undefined ? { comments } : {}),
-        ...(history !== undefined ? { history } : {}),
-      },
-      access,
-    );
+    const reference = context.req.param('reference');
+    const options = {
+      ...(comments !== undefined ? { comments } : {}),
+      ...(history !== undefined ? { history } : {}),
+    };
+    let result: TaskReadResult | null;
+    if (backend.getTaskByReference) {
+      result = await backend.getTaskByReference(reference, options, access);
+    } else {
+      const resolution = await backend.resolveTaskReference(reference, access);
+      result =
+        resolution.outcome === 'resolved'
+          ? await backend.getTask(resolution.reference.native, options, access)
+          : null;
+    }
     return result
       ? context.json({ apiVersion: API_VERSION, ...result })
       : context.json({ error: 'not_found' }, 404);

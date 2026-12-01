@@ -730,6 +730,36 @@ export function describeEmailDelivery(
       },
     );
 
+    it.runIf(tenantProfile.capabilities.emailNotifications)(
+      'batches deadline candidates and checks current access before admitting mail',
+      async () => {
+        const ids = await seedScheduledRecipients('deadline-access', 'immediate');
+        await run(
+          "DELETE FROM user_permissions WHERE user_id = ? AND permission_key = 'tasks.view'",
+          ids[0],
+        );
+        const batches: number[] = [];
+        const countingEnv: Env = {
+          ...env,
+          DB: {
+            prepare: env.DB.prepare.bind(env.DB),
+            batch<T>(statements: SqlStatement[]) {
+              batches.push(statements.length);
+              return env.DB.batch<T>(statements);
+            },
+          },
+        };
+        try {
+          expect(await sendDeadlineNotifications(countingEnv)).toMatchObject({ matchedItems: 8 });
+          // Six candidate reads and eight per-item access decisions use two binding calls.
+          expect(batches.slice(0, 2)).toEqual([6, 8]);
+          expect(await count('notification_deliveries')).toBe(7);
+        } finally {
+          await run("UPDATE tasks SET due_date = NULL WHERE task_key LIKE 'deadline-access-%'");
+        }
+      },
+    );
+
     for (const category of ['digest', 'deadline'] as const) {
       it.runIf(tenantProfile.capabilities.emailNotifications)(
         `admits the entire ${category} batch before sending and never consumes a later quota window`,

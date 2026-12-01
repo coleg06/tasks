@@ -60,8 +60,11 @@ export async function authenticateMcpRequest(
 
   const suppliedToken = bearerToken(request);
   let matched: McpCredential | undefined;
-  for (const credential of parsed.credentials) {
-    if (await tokenMatches(suppliedToken, credential.token)) matched = credential;
+  if (suppliedToken) {
+    const suppliedHash = await sha256Hex(suppliedToken);
+    for (const credential of parsed.credentials) {
+      if (constantTimeEqual(suppliedHash, await sha256Hex(credential.token))) matched = credential;
+    }
   }
   if (!matched || (matched.expiresAt !== undefined && matched.expiresAt <= now)) {
     throw new McpAuthenticationError('client_rejected', 401);

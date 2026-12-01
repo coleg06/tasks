@@ -48,7 +48,7 @@ import { effectivePermissionKeys } from './auth/permissions';
 import { admitGoogleSignIn } from './auth/provision';
 import {
   OAUTH_COOKIE,
-  renewSession,
+  renewSessionToken,
   revokeSessionToken,
   SESSION_COOKIE,
   safeReturnTo,
@@ -288,8 +288,7 @@ app.use('/api/*', async (context, next) => {
   const token = getCookie(context, SESSION_COOKIE);
   if (!token) return;
   try {
-    const session = await verifySession(context.env, token);
-    const renewed = await renewSession(context.env, session);
+    const renewed = await renewSessionToken(context.env, token);
     if (renewed) {
       setSessionCookie(context, renewed.token, renewed.expiresAt);
       context.header('Cache-Control', 'no-store');

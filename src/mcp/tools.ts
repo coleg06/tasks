@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { TaskAccessContext, TaskReadBackend } from '../core/contracts';
+import { mcpTaskViews } from '../tasks/views';
 
 /** Deployment-owned display and default-assignee values; no active tenant is imported. */
 export type TasksMcpProfile = {
@@ -17,7 +18,9 @@ export type TasksMcpIdentity = {
   readonly expiresAt?: number | undefined;
 };
 
-export type TasksMcpApiCaller = (path: string, init?: RequestInit) => Promise<Response>;
+export type TasksMcpApiCaller = ((path: string, init?: RequestInit) => Promise<Response>) & {
+  listAcrossTaskViews?(path: string): Promise<Response>;
+};
 
 export type TasksMcpToolDependencies = {
   readonly client: TasksMcpIdentity;
@@ -88,6 +91,30 @@ async function apiValue<T>(callApi: TasksMcpApiCaller, path: string, init?: Requ
   return value;
 }
 
+function taskListPath(view: string, project?: string, search?: string) {
+  const query = new URLSearchParams({ view });
+  if (project) query.set('project', project);
+  if (search) query.set('q', search);
+  return `/api/agent/v1/tasks?${query}`;
+}
+
+async function listAcrossTaskViews(callApi: TasksMcpApiCaller, project?: string, search?: string) {
+  if (callApi.listAcrossTaskViews) {
+    const batch = await apiValue<TaskListResponse>(
+      callApi.listAcrossTaskViews,
+      taskListPath('all', project, search),
+    );
+    return batch.tasks;
+  }
+  // Standalone compositions can still target a service with only single-view reads.
+  const batches = await Promise.all(
+    mcpTaskViews.map((view) =>
+      apiValue<TaskListResponse>(callApi, taskListPath(view, project, search)),
+    ),
+  );
+  return batches.flatMap((batch) => batch.tasks);
+}
+
 async function resolveTaskKey(
   backend: TaskReadBackend,
   context: TaskAccessContext,
@@ -141,17 +168,11 @@ export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpT
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
     async ({ view, project, assignee, status, limit }) => {
-      const views = view === 'all' ? ['open', 'backlog', 'completed'] : [view];
-      const batches = await Promise.all(
-        views.map((selectedView) => {
-          const query = new URLSearchParams({ view: selectedView });
-          if (project) query.set('project', project);
-          return apiValue<TaskListResponse>(callApi, `/api/agent/v1/tasks?${query}`);
-        }),
-      );
-      const unique = new Map(
-        batches.flatMap((batch) => batch.tasks).map((task) => [task.key, task]),
-      );
+      const listed =
+        view === 'all'
+          ? await listAcrossTaskViews(callApi, project)
+          : (await apiValue<TaskListResponse>(callApi, taskListPath(view, project))).tasks;
+      const unique = new Map(listed.map((task) => [task.key, task]));
       const normalizedAssignee = assignee?.toLowerCase();
       const tasks = [...unique.values()]
         .filter((task) => !status || task.status === status)
@@ -187,18 +208,8 @@ export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpT
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
     async ({ query: searchQuery, project, limit }) => {
-      const batches = await Promise.all(
-        ['open', 'backlog', 'completed'].map((view) => {
-          const query = new URLSearchParams({ q: searchQuery, view });
-          if (project) query.set('project', project);
-          return apiValue<TaskListResponse>(callApi, `/api/agent/v1/tasks?${query}`);
-        }),
-      );
-      const tasks = [
-        ...new Map(
-          batches.flatMap((batch) => batch.tasks).map((task) => [task.key, task]),
-        ).values(),
-      ].slice(0, limit);
+      const listed = await listAcrossTaskViews(callApi, project, searchQuery);
+      const tasks = [...new Map(listed.map((task) => [task.key, task])).values()].slice(0, limit);
       return toolResult({ tasks, count: tasks.length });
     },
   );

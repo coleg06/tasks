@@ -3,6 +3,7 @@ import { tenantProfile } from '../../shared/tenant-profile';
 import { app } from '../../src/app';
 import { signSession } from '../../src/auth/session';
 import type { Env } from '../../src/env';
+import { MCP_GATEWAY_HEADER } from '../../src/mcp/auth';
 import type { SqlDatabase } from '../../src/platform/ports';
 
 const legacy = tenantProfile.tasks.apiMode === 'legacy';
@@ -82,6 +83,128 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
       );
       expect(response.status).toBe(200);
       expect(((await response.json()) as { release?: string }).release).toBe('scenario');
+    });
+
+    it('searches the same ordered per-view union through one internal request and one SQL batch', async () => {
+      const search = 'synthetic mcp union';
+      for (const status of ['done', 'backlog', 'blocked', 'in_progress', 'not_started']) {
+        const response = await call('/api/tasks', {
+          method: 'POST',
+          headers: headers(),
+          body: JSON.stringify({
+            title: `${search} ${status}`,
+            description: '',
+            status,
+            priority: null,
+            effort: null,
+            assigneeEmail: null,
+            dueDate: null,
+            projectKey: tenantProfile.defaultProjectKey,
+            taskTypes: [],
+          }),
+        });
+        expect(response.status).toBe(201);
+      }
+
+      const token = 'synthetic-mcp-union-credential-at-least-32-characters';
+      const gateway = 'synthetic-mcp-gateway-credential-at-least-32-characters';
+      let agentReads = 0;
+      const batchSizes: number[] = [];
+      const mcpEnv = {
+        ...env,
+        DB: {
+          prepare(query: string) {
+            if (query.includes("principal_type = 'agent'")) agentReads++;
+            return env.DB.prepare(query);
+          },
+          batch<T>(statements: Parameters<SqlDatabase['batch']>[0]) {
+            batchSizes.push(statements.length);
+            return env.DB.batch<T>(statements);
+          },
+        },
+        TASKS_PUBLIC_ORIGIN: ORIGIN,
+        TASKS_MCP_ENABLED: 'true',
+        TASKS_MCP_GATEWAY_SECRET: gateway,
+        TASKS_MCP_CREDENTIALS_JSON: JSON.stringify({
+          version: 1,
+          credentials: [
+            {
+              clientId: 'fixture-union',
+              name: 'Fixture union',
+              role: 'Agent',
+              runtime: 'vitest',
+              scope: 'read',
+              token,
+            },
+          ],
+        }),
+      };
+      const auth = { Authorization: `Bearer ${token}`, [MCP_GATEWAY_HEADER]: gateway };
+
+      const direct = await Promise.all(
+        ['open', 'backlog', 'completed'].map(async (view) => {
+          const query = new URLSearchParams({
+            view,
+            q: search,
+            project: tenantProfile.defaultProjectKey,
+          });
+          const response = await app.request(
+            `${ORIGIN}/api/agent/v1/tasks?${query}`,
+            { headers: auth },
+            mcpEnv,
+          );
+          expect(response.status).toBe(200);
+          return (await response.json()) as { tasks: Array<{ status: string }> };
+        }),
+      );
+      const expected = direct.flatMap(({ tasks }) => tasks);
+      expect(expected.map(({ status }) => status)).toEqual([
+        'in_progress',
+        'blocked',
+        'backlog',
+        'not_started',
+        'done',
+      ]);
+
+      agentReads = 0;
+      batchSizes.length = 0;
+      const response = await app.request(
+        `${ORIGIN}/mcp`,
+        {
+          method: 'POST',
+          headers: {
+            ...auth,
+            Accept: 'application/json, text/event-stream',
+            'Content-Type': 'application/json',
+            Host: new URL(ORIGIN).host,
+            'MCP-Protocol-Version': '2025-06-18',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: {
+              name: 'task_search',
+              arguments: { query: search, project: tenantProfile.defaultProjectKey, limit: 3 },
+            },
+          }),
+        },
+        mcpEnv,
+        { waitUntil() {}, passThroughOnException() {}, props: {} },
+      );
+      expect(response.status).toBe(200);
+      const body = await response.text();
+      const payload = response.headers.get('Content-Type')?.includes('text/event-stream')
+        ? body
+            .split('\n')
+            .find((line) => line.startsWith('data: '))
+            ?.slice(6)
+        : body;
+      expect(JSON.parse(payload ?? '{}')).toMatchObject({
+        result: { structuredContent: { tasks: expected.slice(0, 3), count: 3 } },
+      });
+      expect(agentReads).toBe(1);
+      expect(batchSizes).toEqual([3]);
     });
 
     it('commits a task PATCH instead of reporting a version conflict', async () => {
