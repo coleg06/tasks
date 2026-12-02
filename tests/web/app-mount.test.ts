@@ -215,7 +215,7 @@ describe('application mount', () => {
       'Project in Example Organization',
     );
     expect(container.querySelector<HTMLElement>('.task-row-due')?.dataset.hintLabel).toBe(
-      'No due date',
+      'No scheduled date',
     );
     expect(container.querySelector<HTMLElement>('.task-row-priority')?.dataset.hintLabel).toBe(
       'High priority',

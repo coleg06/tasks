@@ -1,9 +1,11 @@
 import { type FormEvent, useEffect, useState } from 'react';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import { ApiError } from '../api/client';
+import { useCustomizationMutation } from '../api/customization';
 import { usePatchProject, useProjectMembers, useUpdateProjectMember } from '../api/queries';
 import type { Project } from '../api/types';
 import { Modal } from '../ui/Modal';
+import { type ProjectAppearance, ProjectCustomizationFields } from './ProjectCustomizationFields';
 
 export function ProjectSettingsDialog({
   onOpenChange,
@@ -14,6 +16,12 @@ export function ProjectSettingsDialog({
   open: boolean;
   project: Project;
 }) {
+  const [appearance, setAppearance] = useState<ProjectAppearance>({
+    color: project.color ?? null,
+    icon: project.icon ?? null,
+    parentProjectKey: project.parentProjectKey ?? null,
+  });
+  const customization = useCustomizationMutation();
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description);
   const [visibility, setVisibility] = useState<'workspace' | 'private'>(project.visibility);
@@ -25,14 +33,27 @@ export function ProjectSettingsDialog({
 
   useEffect(() => {
     if (!open) return;
+    setAppearance({
+      color: project.color ?? null,
+      icon: project.icon ?? null,
+      parentProjectKey: project.parentProjectKey ?? null,
+    });
     setName(project.name);
     setDescription(project.description);
     setVisibility(project.visibility);
-  }, [open, project.description, project.name, project.visibility]);
+  }, [
+    open,
+    project.description,
+    project.name,
+    project.visibility,
+    project.color,
+    project.icon,
+    project.parentProjectKey,
+  ]);
 
   function saveDetails(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    update.mutate({ name, description, visibility });
+    update.mutate({ name, description, visibility, ...appearance });
   }
 
   function saveMember(event: FormEvent<HTMLFormElement>) {
@@ -50,6 +71,36 @@ export function ProjectSettingsDialog({
     >
       <section className="project-settings-section">
         <h3>Details</h3>
+        <button
+          type="button"
+          disabled={customization.isPending}
+          onClick={() =>
+            customization.mutate({
+              path: `projects/${encodeURIComponent(project.key)}/favorite`,
+              method: 'POST',
+              body: { favorite: !project.isFavorite },
+            })
+          }
+        >
+          {project.isFavorite ? '★ Remove favorite' : '☆ Add favorite'}
+        </button>
+        <button
+          type="button"
+          disabled={customization.isPending}
+          onClick={() =>
+            customization.mutate(
+              {
+                path: `projects/${encodeURIComponent(project.key)}/archive`,
+                method: 'POST',
+                body: { archived: true },
+              },
+              { onSuccess: () => onOpenChange(false) },
+            )
+          }
+        >
+          Archive project
+        </button>
+        {customization.error ? <p role="alert">{customization.error.message}</p> : null}
         <form className="stack-form" onSubmit={saveDetails}>
           <label htmlFor="project-settings-name">
             Project name
@@ -83,6 +134,11 @@ export function ProjectSettingsDialog({
               <option value="private">Invited members only</option>
             </select>
           </label>
+          <ProjectCustomizationFields
+            projectKey={project.key}
+            value={appearance}
+            onChange={setAppearance}
+          />
           <button className="button-primary" disabled={update.isPending} type="submit">
             {update.isPending ? 'Saving…' : 'Save project details'}
           </button>

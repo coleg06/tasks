@@ -1,4 +1,5 @@
 import type { EmailDeliveryPreferences } from '../../../shared/email-delivery';
+import type { RecurrenceRule } from '../../../shared/recurrence';
 
 export type { EmailDeliveryPreferences } from '../../../shared/email-delivery';
 
@@ -70,6 +71,10 @@ export type Bootstrap = {
 };
 
 export type Project = {
+  color?: string | null;
+  icon?: string | null;
+  parentProjectKey?: string | null;
+  isFavorite?: boolean;
   key: string;
   name: string;
   description: string;
@@ -106,7 +111,22 @@ export type TaskActivity = {
   actor: { name: string; email: string };
 };
 
+export type ProjectSection = { key: string; name: string; sortKey: string };
+export type TaskAttachment = {
+  key: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  checksumSha256?: string;
+  createdAt?: string;
+};
 export type TaskSummary = {
+  parent?: { key: string; reference: string; title: string } | null;
+  section?: { key: string; name: string } | null;
+  subtaskCount?: number;
+  completedSubtaskCount?: number;
+  manualSortKey?: string | null;
+  labels?: Array<{ id: number; name: string; color: string | null }>;
   key: string;
   /** Human reference such as "T-142". `key` is a storage identifier. */
   reference: string;
@@ -117,11 +137,18 @@ export type TaskSummary = {
   priority: TaskPriority | null;
   effort: TaskEffort | null;
   dueDate: string | null;
+  dueTime?: string | null;
+  dueTimezone?: string | null;
+  durationMinutes?: number | null;
+  deadlineDate?: string | null;
+  recurrence?: RecurrenceRule | null;
+  recurrenceCount?: number;
   completedAt: string | null;
   assignee: { name: string; email: string | null } | null;
   creator: { name: string; email: string; photoUrl: string | null };
   taskTypes: string[];
-  attachments: unknown[];
+  attachments: TaskAttachment[];
+  attachmentCount?: number;
   project: { key: string; name: string; workspace: { key: string; name: string } };
   /** All source memberships; `project` remains the primary legacy display value. */
   projects?: Project[];
@@ -133,6 +160,7 @@ export type TaskSummary = {
 };
 
 export type TaskDetail = TaskSummary & {
+  subtasks?: TaskSummary[];
   content?: { plainText?: string; plain_text?: string; markdown?: string };
   comments: TaskComment[];
   activity: TaskActivity[];
@@ -142,6 +170,11 @@ export type TaskDetail = TaskSummary & {
 
 /** Fields the PATCH endpoint accepts. Every key is optional — the server merges. */
 export type TaskPatch = {
+  recurrence?: RecurrenceRule | null;
+  stopRecurrence?: boolean;
+  parentTaskKey?: string | null;
+  sectionKey?: string | null;
+  labelIds?: number[];
   title?: string;
   description?: string;
   status?: TaskStatus;
@@ -149,6 +182,10 @@ export type TaskPatch = {
   effort?: TaskEffort | null;
   assigneeEmail?: string | null;
   dueDate?: string | null;
+  dueTime?: string | null;
+  dueTimezone?: string | null;
+  durationMinutes?: number | null;
+  deadlineDate?: string | null;
   projectKey?: string;
   taskTypes?: string[];
 };
@@ -870,3 +907,10 @@ export const deliverableStatusLabels: Record<DeliverableStatus, string> = {
   published: 'Published',
   retired: 'Retired',
 };
+
+export type TaskBulkAction =
+  | { kind: 'status'; status: TaskStatus }
+  | { kind: 'priority'; priority: TaskPriority | null }
+  | { kind: 'dueDate'; dueDate: string | null }
+  | { kind: 'project'; projectKey: string }
+  | { kind: 'archive' | 'restore' };

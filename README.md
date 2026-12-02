@@ -125,7 +125,8 @@ schema.
 Tasks serves a stateless Streamable HTTP MCP endpoint at `/mcp`. Its tools call the same handlers
 the browser uses, so validation, permissions, audit history and concurrency checks are shared. The
 tools are `task_list`, `task_search`, `task_get`, `task_create`, `task_update` (needs the current
-task version) and `task_comment`. Writes need an idempotency key.
+task version), `task_comment`, `task_archive`, `task_restore` (canonical key and version), and
+`task_bulk`. Writes need an idempotency key.
 
 MCP is optional and off on a new install. To turn it on with a token:
 

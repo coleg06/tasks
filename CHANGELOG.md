@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.13.3
+
+- Count external MCP requests once across internal API dispatch so rate-observation data is accurate. Direct agent API requests continue to authenticate and count.
+
 ## 1.13.2
 
 - Patch the shared WebSocket dependency and Alpine BusyBox runtime packages.

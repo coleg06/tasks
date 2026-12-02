@@ -1,9 +1,17 @@
 import type { Context } from 'hono';
+import {
+  computeNextOccurrence,
+  localCalendarDate,
+  recurrenceSchema,
+} from '../../shared/recurrence';
+import { mergeTaskPlanning, validTaskPlanning } from '../../shared/task-planning';
 import { tenantProfile } from '../../shared/tenant-profile';
+import { readUserTimezone } from '../account/timezone';
 import { isUniqueViolation } from '../admin/rbac';
 import type { TaskAppEnv, TaskIdentity } from '../app-env';
 import type { TaskAccessContext } from '../core/contracts';
 import { requireTasksSession } from '../identity/context';
+import { deliverTaskWebhooks } from '../integrations/webhooks';
 import { logApplicationError } from '../logging';
 import {
   mentionedUserIds,
@@ -22,13 +30,17 @@ import {
   publicD1Comment as publicComment,
   publicD1Task as publicTask,
   type D1TaskRow as TaskRow,
-  D1_TASK_COLUMNS as taskColumns,
+  taskAttachmentsAvailable,
+  d1TaskColumns as taskColumns,
 } from '../persistence/d1-task-backend';
+import { planningWriteRequested, taskPlanningAvailable } from '../persistence/task-planning-schema';
 import type { SqlStatement } from '../platform/ports';
 import { publishInvalidation } from '../realtime/api';
 import { isHostedEmail } from '../runtime/identity-config';
 import { projectSettingsPatchSchema, taskMutationSchema, taskPatchSchema } from '../shared/schemas';
+import { bulkTaskSchema } from '../shared/task-bulk-schema';
 import { sortKey, taskAssignmentNotification, taskKeyForCreation } from './service';
+import { relationships } from './structure';
 import { mcpTaskViewUnionRequests, normalizeTaskView } from './views';
 
 export type { TaskAppEnv, TaskIdentity } from '../app-env';
@@ -109,6 +121,17 @@ async function accessibleNotificationUserIds(
   return decisions.filter((decision) => decision.allowed).map((decision) => decision.userId);
 }
 
+function scheduleTaskWebhooks(context: AppContext, taskKey: string, event: string) {
+  let waitUntil: ((promise: Promise<unknown>) => void) | undefined;
+  try {
+    const executionCtx = context.executionCtx;
+    waitUntil = (promise) => executionCtx.waitUntil(promise);
+  } catch {
+    return;
+  }
+  waitUntil(deliverTaskWebhooks(context, taskKey, event).catch(() => undefined));
+}
+
 function scheduleNotifications(context: AppContext, notifications: UserNotification[]) {
   if (notifications.length === 0) return;
   context.executionCtx.waitUntil(
@@ -172,11 +195,24 @@ export async function createProject(context: AppContext) {
     description?: unknown;
     visibility?: unknown;
     key?: unknown;
+    color?: unknown;
+    icon?: unknown;
+    parentProjectKey?: unknown;
+    favorite?: unknown;
   }>();
   const name = typeof input.name === 'string' ? input.name.trim().slice(0, 80) : '';
   const description =
     typeof input.description === 'string' ? input.description.trim().slice(0, 500) : '';
   const visibility = input.visibility === 'private' ? 'private' : 'workspace';
+  if (input.favorite !== undefined && typeof input.favorite !== 'boolean')
+    return context.json({ error: 'invalid_project_settings' }, 400);
+  const customization = projectSettingsPatchSchema.safeParse({
+    color: input.color,
+    icon: input.icon,
+    parentProjectKey: input.parentProjectKey,
+    name,
+  });
+  if (!customization.success) return context.json({ error: 'invalid_project_settings' }, 400);
   if (!name) return context.json({ error: 'name_required' }, 400);
   if (
     input.key !== undefined &&
@@ -191,6 +227,13 @@ export async function createProject(context: AppContext) {
     .bind(tenantProfile.workspaceKey, identity.user.id)
     .first<{ id: number }>();
   if (!workspace) return context.json({ error: 'forbidden' }, 403);
+  const parent = await resolveProjectParent(
+    context,
+    identity.user.id,
+    customization.data.parentProjectKey,
+    workspace.id,
+  );
+  if (parent === false) return context.json({ error: 'invalid_parent_project' }, 400);
   const prefix =
     name
       .normalize('NFKD')
@@ -209,13 +252,26 @@ export async function createProject(context: AppContext) {
     await context.env.DB.batch([
       context.env.DB.prepare(
         `INSERT INTO projects (
-        workspace_id, project_key, name, description, visibility, created_by_user_id
-       ) VALUES (?, ?, ?, ?, ?, ?)`,
-      ).bind(workspace.id, projectKey, name, description, visibility, identity.user.id),
+        workspace_id, project_key, name, description, visibility, created_by_user_id, color, icon, parent_project_id
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        workspace.id,
+        projectKey,
+        name,
+        description,
+        visibility,
+        identity.user.id,
+        customization.data.color ?? null,
+        customization.data.icon ?? null,
+        parent?.id ?? null,
+      ),
       context.env.DB.prepare(
         `INSERT INTO project_members (project_id, user_id, role)
        SELECT id, ?, 'owner' FROM projects WHERE project_key = ?`,
       ).bind(identity.user.id, projectKey),
+      context.env.DB.prepare(
+        'INSERT INTO user_project_favorites(user_id,project_id) SELECT ?,id FROM projects WHERE project_key=? AND ?=1',
+      ).bind(identity.user.id, projectKey, input.favorite ? 1 : 0),
       auditStatement(context, identity.auditUserId, 'project', projectKey, 'project.created', {
         name,
         visibility,
@@ -238,7 +294,7 @@ export async function updateProject(context: AppContext) {
   }
   const projectKey = context.req.param('projectKey') ?? '';
   const project = await context.env.DB.prepare(
-    `SELECT p.id, p.name, p.description, p.visibility, p.project_type
+    `SELECT p.id, p.workspace_id, p.color, p.icon, p.parent_project_id, p.name, p.description, p.visibility, p.project_type
      FROM projects p
      JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
      LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
@@ -255,6 +311,10 @@ export async function updateProject(context: AppContext) {
     .bind(projectKey, identity.user.id)
     .first<{
       id: number;
+      workspace_id: number;
+      color: string | null;
+      icon: string | null;
+      parent_project_id: number | null;
       name: string;
       description: string;
       visibility: 'workspace' | 'private';
@@ -265,7 +325,19 @@ export async function updateProject(context: AppContext) {
     return context.json({ error: 'personal_project_locked' }, 403);
   }
 
+  const parent = await resolveProjectParent(
+    context,
+    identity.user.id,
+    parsed.data.parentProjectKey,
+    project.workspace_id,
+    project.id,
+  );
+  if (parent === false) return context.json({ error: 'invalid_parent_project' }, 400);
   const next = {
+    color: parsed.data.color === undefined ? project.color : parsed.data.color,
+    icon: parsed.data.icon === undefined ? project.icon : parsed.data.icon,
+    parent_project_id:
+      parsed.data.parentProjectKey === undefined ? project.parent_project_id : (parent?.id ?? null),
     name: parsed.data.name ?? project.name,
     description: parsed.data.description ?? project.description,
     visibility: parsed.data.visibility ?? project.visibility,
@@ -279,9 +351,17 @@ export async function updateProject(context: AppContext) {
 
   await context.env.DB.batch([
     context.env.DB.prepare(
-      `UPDATE projects SET name = ?, description = ?, visibility = ?,
+      `UPDATE projects SET name = ?, description = ?, visibility = ?, color=?, icon=?, parent_project_id=?,
        updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`,
-    ).bind(next.name, next.description, next.visibility, project.id),
+    ).bind(
+      next.name,
+      next.description,
+      next.visibility,
+      next.color,
+      next.icon,
+      next.parent_project_id,
+      project.id,
+    ),
     auditStatement(
       context,
       identity.auditUserId,
@@ -440,9 +520,28 @@ export async function createTask(context: AppContext) {
   const parsed = taskMutationSchema.safeParse(await context.req.json());
   if (!parsed.success)
     return context.json({ error: 'invalid_task', issues: parsed.error.issues }, 400);
-  const input = parsed.data;
+  const hasPlanning = await taskPlanningAvailable(context.env.DB);
+  if (!hasPlanning && planningWriteRequested(parsed.data)) {
+    return context.json(
+      {
+        error: 'planning_migration_required',
+        message: 'Planning is unavailable until the database upgrade completes.',
+      },
+      503,
+    );
+  }
+  const input = {
+    ...parsed.data,
+    dueTime: parsed.data.dueTime ?? null,
+    dueTimezone: parsed.data.dueTimezone ?? null,
+    durationMinutes: parsed.data.durationMinutes ?? null,
+    deadlineDate: parsed.data.deadlineDate ?? null,
+  };
+  if (!validTaskPlanning(input)) return context.json({ error: 'invalid_planning' }, 400);
   const project = await editableProject(context, identity.user.id, input.projectKey);
   if (!project) return context.json({ error: 'forbidden' }, 403);
+  const relation = await relationships(context, project.id, input.parentTaskKey, input.sectionKey);
+  if (relation.error) return context.json({ error: relation.error }, 400);
   const requestedAssignee = await resolveAssignee(
     context,
     project.workspace_id,
@@ -462,6 +561,8 @@ export async function createTask(context: AppContext) {
     project.project_type === 'personal'
       ? { id: project.personal_owner_user_id ?? identity.user.id }
       : requestedAssignee;
+  const labelIds = await resolveLabelIds(context, identity.user.id, project.workspace_id, input);
+  if (labelIds === false) return context.json({ error: 'invalid_labels' }, 400);
   const taskKey = await taskKeyForCreation(identity.user.id, input.mutationKey);
   const timestamp = new Date().toISOString().replace('.000Z', 'Z');
   const metadata = { taskTypes: [...new Set(input.taskTypes)], attachments: [] };
@@ -492,10 +593,10 @@ export async function createTask(context: AppContext) {
     context.env.DB.prepare(
       `${input.mutationKey ? 'INSERT OR IGNORE' : 'INSERT'} INTO tasks (
         task_key, seq, title, description, status, priority, effort, assignee_user_id,
-        created_by_user_id, due_date, sort_key, completed_at, source_metadata_json,
-        workspace_id, project_id, created_at, updated_at
+        created_by_user_id, recurrence_json, due_date, ${hasPlanning ? 'due_time, due_timezone, duration_minutes, deadline_date,' : ''} sort_key, completed_at, source_metadata_json,
+        workspace_id, project_id, created_at, updated_at, parent_task_id, section_id
        ) VALUES (
-        ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM tasks), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM tasks), ?, ?, ?, ?, ?, ?, ?, ?, ?, ${hasPlanning ? '?, ?, ?, ?,' : ''} ?, ?, ?, ?, ?, ?, ?, ?, ?
        )`,
     ).bind(
       taskKey,
@@ -506,7 +607,11 @@ export async function createTask(context: AppContext) {
       input.effort,
       assignee?.id ?? null,
       identity.user.id,
+      input.recurrence ? JSON.stringify(input.recurrence) : null,
       input.dueDate,
+      ...(hasPlanning
+        ? [input.dueTime, input.dueTimezone, input.durationMinutes, input.deadlineDate]
+        : []),
       sortKey(input.status, input.priority, input.dueDate, taskKey),
       input.status === 'done' ? timestamp : null,
       JSON.stringify(metadata),
@@ -514,8 +619,15 @@ export async function createTask(context: AppContext) {
       project.id,
       timestamp,
       timestamp,
+      relation.parentId,
+      relation.sectionId,
     ),
     context.env.DB.prepare('SELECT changes() AS task_inserted'),
+    ...(labelIds ?? []).map((labelId) =>
+      context.env.DB.prepare(
+        `INSERT OR IGNORE INTO task_labels(task_id,label_id) SELECT id,? FROM tasks WHERE task_key=? AND version=1 AND NOT EXISTS(SELECT 1 FROM task_events WHERE task_id=tasks.id AND action='created')`,
+      ).bind(labelId, taskKey),
+    ),
     context.env.DB.prepare(
       `INSERT INTO task_events (task_id, actor_user_id, action, changes_json)
        SELECT t.id, ?, 'created', ? FROM tasks t
@@ -541,10 +653,11 @@ export async function createTask(context: AppContext) {
     const outbox = taskNotificationOutboxStatement(context.env, assignmentNotification, requestId);
     if (outbox) statements.push(outbox);
   }
+  const hasAttachments = await taskAttachmentsAvailable(context.env.DB);
   const createdTaskResultIndex = statements.length;
   statements.push(
     context.env.DB.prepare(
-      `SELECT ${taskColumns}
+      `SELECT ${taskColumns(hasPlanning, hasAttachments)}
        FROM tasks t
        JOIN projects p ON p.id = t.project_id
        JOIN workspaces w ON w.id = p.workspace_id
@@ -558,7 +671,9 @@ export async function createTask(context: AppContext) {
   // reliable one-row insert signal. SQLite changes() excludes trigger effects and
   // is captured immediately after INSERT OR IGNORE inside the same batch.
   const insertion = results[1]?.results?.[0] as { task_inserted?: number } | undefined;
-  const eventInsertion = results[3]?.results?.[0] as { event_inserted?: number } | undefined;
+  const eventInsertion = results[3 + (labelIds?.length ?? 0)]?.results?.[0] as
+    | { event_inserted?: number }
+    | undefined;
   const newlyCreated = Number(insertion?.task_inserted ?? 0) === 1;
   const creationEventCreated = Number(eventInsertion?.event_inserted ?? 0) === 1;
   const createdTask = results[createdTaskResultIndex]?.results?.[0] as TaskRow | undefined;
@@ -585,22 +700,39 @@ export async function createTask(context: AppContext) {
   }
   if (newlyCreated && assignmentNotification)
     scheduleNotifications(context, [assignmentNotification]);
-  if (newlyCreated) await publishInvalidation(context, 'task', taskKey, input.projectKey);
-  return context.json({ task: publicTask(createdTask) }, newlyCreated ? 201 : 200);
+  if (newlyCreated) {
+    await publishInvalidation(context, 'task', taskKey, input.projectKey);
+    scheduleTaskWebhooks(context, taskKey, 'task.created');
+  }
+  return context.json(
+    { task: publicTask(createdTask, false, identity.user.id) },
+    newlyCreated ? 201 : 200,
+  );
 }
 
 export async function updateTask(context: AppContext) {
+  return updateTaskFields(context, context.req.param('taskKey') ?? '', await context.req.json());
+}
+
+async function updateTaskFields(
+  context: AppContext,
+  taskKey: string,
+  input: unknown,
+  ifMatch = context.req.header('If-Match'),
+) {
   const identity = await requireTasksSession(context);
   if (!identity) return context.json({ error: 'unauthorized' }, 401);
-  const taskKey = context.req.param('taskKey') ?? '';
+  const hasPlanning = await taskPlanningAvailable(context.env.DB);
   const current = await context.env.DB.prepare(
-    `SELECT t.id, t.title, t.description, t.status, t.priority, t.effort, t.due_date, t.version,
+    `SELECT t.id, t.title, t.description, t.status, t.priority, t.effort, t.due_date, t.recurrence_json, t.recurrence_count, ${hasPlanning ? 't.due_time, t.due_timezone, t.duration_minutes, t.deadline_date,' : ''} t.version,
        t.assignee_user_id, au.email AS assignee_email, t.source_metadata_json,
+       (SELECT task_key FROM tasks WHERE id = t.parent_task_id) AS parent_key,
+       (SELECT section_key FROM project_sections WHERE id = t.section_id) AS section_key,
        p.project_key, p.workspace_id
      FROM tasks t
      JOIN projects p ON p.id = t.project_id
      LEFT JOIN users au ON au.id = t.assignee_user_id
-     WHERE t.task_key = ? AND t.archived_at IS NULL AND ${projectEditAccess}`,
+     WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${projectEditAccess}`,
   )
     .bind(taskKey, identity.user.id)
     .first<{
@@ -611,15 +743,22 @@ export async function updateTask(context: AppContext) {
       priority: string | null;
       effort: string | null;
       due_date: string | null;
+      due_time: string | null;
+      due_timezone: string | null;
+      duration_minutes: number | null;
+      deadline_date: string | null;
+      recurrence_json: string | null;
+      recurrence_count: number;
       assignee_user_id: number | null;
       assignee_email: string | null;
       source_metadata_json: string | null;
+      parent_key: string | null;
+      section_key: string | null;
       project_key: string;
       workspace_id: number;
       version: number;
     }>();
   if (!current) return context.json({ error: 'forbidden' }, 403);
-  const ifMatch = context.req.header('If-Match');
   if (context.get('mobileAdapter') && !ifMatch) {
     return context.json({ error: 'if_match_required' }, 428);
   }
@@ -633,13 +772,35 @@ export async function updateTask(context: AppContext) {
       return context.json({ error: 'version_conflict', ...(detail ?? {}) }, 409);
     }
   }
-  const parsed = taskPatchSchema.safeParse(await context.req.json());
+  const parsed = taskPatchSchema.safeParse(input);
   if (!parsed.success)
     return context.json({ error: 'invalid_task', issues: parsed.error.issues }, 400);
   const patch = parsed.data;
+  if (!hasPlanning && planningWriteRequested(patch)) {
+    return context.json(
+      {
+        error: 'planning_migration_required',
+        message: 'Planning is unavailable until the database upgrade completes.',
+      },
+      503,
+    );
+  }
   const projectKey = patch.projectKey ?? current.project_key;
   const project = await editableProject(context, identity.user.id, projectKey);
   if (!project) return context.json({ error: 'invalid_project' }, 400);
+  const parentTaskKey =
+    patch.parentTaskKey === undefined ? current.parent_key : patch.parentTaskKey;
+  const sectionKey = patch.sectionKey === undefined ? current.section_key : patch.sectionKey;
+  const relation = await relationships(context, project.id, parentTaskKey, sectionKey, current.id);
+  if (relation.error) return context.json({ error: relation.error }, 400);
+  if (projectKey !== current.project_key) {
+    const child = await context.env.DB.prepare(
+      'SELECT id FROM tasks WHERE parent_task_id = ? LIMIT 1',
+    )
+      .bind(current.id)
+      .first();
+    if (child) return context.json({ error: 'invalid_parent' }, 400);
+  }
   const assigneeEmail =
     project.project_type === 'personal'
       ? identity.user.email
@@ -651,33 +812,89 @@ export async function updateTask(context: AppContext) {
   if (project.project_type === 'personal' && assignee?.id !== project.personal_owner_user_id) {
     return context.json({ error: 'personal_project_assignee' }, 400);
   }
+  const labelIds = await resolveLabelIds(context, identity.user.id, project.workspace_id, patch);
+  if (labelIds === false) return context.json({ error: 'invalid_labels' }, 400);
   const metadata = parseJson(current.source_metadata_json);
   if (patch.taskTypes) metadata.taskTypes = [...new Set(patch.taskTypes)];
+  const currentPlanning = {
+    dueDate: current.due_date,
+    dueTime: current.due_time ?? null,
+    dueTimezone: current.due_timezone ?? null,
+    durationMinutes: current.duration_minutes ?? null,
+    deadlineDate: current.deadline_date ?? null,
+  };
+  const planningPatch = Object.fromEntries(
+    Object.entries(patch).filter(([key]) => key in currentPlanning),
+  );
+  const storedRule = current.recurrence_json
+    ? recurrenceSchema.parse(JSON.parse(current.recurrence_json))
+    : null;
+  let recurrence = patch.recurrence === undefined ? storedRule : patch.recurrence;
+  // Persist the calendar anchor so February clamping does not drift subsequent months.
+  const occurrenceDueDate = patch.dueDate === undefined ? current.due_date : patch.dueDate;
+  if (
+    recurrence &&
+    recurrence.mode === 'scheduled' &&
+    !recurrence.dayOfMonth &&
+    !recurrence.nthWeekday &&
+    occurrenceDueDate &&
+    ['monthly', 'yearly'].includes(recurrence.frequency)
+  ) {
+    recurrence = { ...recurrence, dayOfMonth: Number(occurrenceDueDate.slice(8, 10)) };
+  }
+  const occurrencePlanning = mergeTaskPlanning(currentPlanning, planningPatch);
+  if (!validTaskPlanning(occurrencePlanning))
+    return context.json({ error: 'invalid_planning' }, 400);
+  const completing = patch.status === 'done' && current.status !== 'done' && Boolean(recurrence);
+  const completionTimeZone = completing
+    ? occurrencePlanning.dueTime && occurrencePlanning.dueTimezone
+      ? occurrencePlanning.dueTimezone
+      : (await readUserTimezone(context.env.DB, identity.user.id)).timezone
+    : 'UTC';
+  const completedOn = localCalendarDate(new Date(), completionTimeZone);
+  const nextOccurrence =
+    completing && recurrence && !patch.stopRecurrence
+      ? computeNextOccurrence(recurrence, occurrenceDueDate, completedOn)
+      : null;
+  const advancing = nextOccurrence !== null;
+  if (patch.stopRecurrence || (completing && !advancing)) recurrence = null;
+  const planning = mergeTaskPlanning(occurrencePlanning, {
+    dueDate: nextOccurrence ?? occurrenceDueDate,
+  });
   const next = {
+    ...planning,
+    recurrence,
+    recurrenceCount: current.recurrence_count + (completing ? 1 : 0),
+    parentTaskKey,
+    sectionKey,
     title: patch.title ?? current.title,
     description: patch.description ?? current.description,
-    status: patch.status ?? current.status,
+    status: advancing ? 'not_started' : (patch.status ?? current.status),
     priority: patch.priority === undefined ? current.priority : patch.priority,
     effort: patch.effort === undefined ? current.effort : patch.effort,
-    dueDate: patch.dueDate === undefined ? current.due_date : patch.dueDate,
+    dueDate: nextOccurrence ?? occurrenceDueDate,
     assigneeEmail: assigneeEmail?.toLowerCase() ?? null,
     projectKey,
     taskTypes: Array.isArray(metadata.taskTypes) ? metadata.taskTypes : [],
   };
   const before = {
+    recurrence: storedRule,
+    recurrenceCount: current.recurrence_count,
+    parentTaskKey: current.parent_key,
+    sectionKey: current.section_key,
     title: current.title,
     description: current.description,
     status: current.status,
     priority: current.priority,
     effort: current.effort,
-    dueDate: current.due_date,
+    ...currentPlanning,
     assigneeEmail: current.assignee_email,
     projectKey: current.project_key,
     taskTypes: Array.isArray(parseJson(current.source_metadata_json).taskTypes)
       ? parseJson(current.source_metadata_json).taskTypes
       : [],
   };
-  const changes = Object.fromEntries(
+  const changes: Record<string, { before: unknown; after: unknown }> = Object.fromEntries(
     Object.entries(next)
       .filter(
         ([key, value]) =>
@@ -685,10 +902,16 @@ export async function updateTask(context: AppContext) {
       )
       .map(([key, value]) => [key, { before: before[key as keyof typeof before], after: value }]),
   );
+  if (labelIds !== undefined) changes.labels = { before: null, after: labelIds };
   if (Object.keys(changes).length === 0) {
     const detail = await loadTaskDetail(context, identity, taskKey);
     return detail ? context.json(detail) : context.json({ error: 'not_found' }, 404);
   }
+  if (completing)
+    changes.occurrence = {
+      before: occurrenceDueDate,
+      after: { completedOn, nextDueDate: nextOccurrence },
+    };
   const timestamp = new Date().toISOString().replace('.000Z', 'Z');
   const requestId =
     context.get('requestId') ??
@@ -709,9 +932,9 @@ export async function updateTask(context: AppContext) {
     context.env.DB.prepare(
       `UPDATE tasks SET
         title = ?, description = ?, status = ?, priority = ?, effort = ?,
-        assignee_user_id = ?, due_date = ?, sort_key = ?,
+        recurrence_json = ?, recurrence_count = ?, assignee_user_id = ?, due_date = ?, ${hasPlanning ? 'due_time = ?, due_timezone = ?, duration_minutes = ?, deadline_date = ?,' : ''} sort_key = ?,
         completed_at = CASE WHEN ? = 'done' THEN COALESCE(completed_at, ?) ELSE NULL END,
-        source_metadata_json = ?, workspace_id = ?, project_id = ?,
+        source_metadata_json = ?, workspace_id = ?, project_id = ?, parent_task_id = ?, section_id = ?,
         version = version + 1, updated_at = ?
        WHERE id = ? AND version = ?`,
     ).bind(
@@ -720,22 +943,34 @@ export async function updateTask(context: AppContext) {
       next.status,
       next.priority,
       next.effort,
+      next.recurrence ? JSON.stringify(next.recurrence) : null,
+      next.recurrenceCount,
       assignee?.id ?? null,
       next.dueDate,
+      ...(hasPlanning
+        ? [next.dueTime, next.dueTimezone, next.durationMinutes, next.deadlineDate]
+        : []),
       sortKey(next.status, next.priority, next.dueDate, taskKey),
       next.status,
       timestamp,
       JSON.stringify(metadata),
       project.workspace_id,
       project.id,
+      relation.parentId,
+      relation.sectionId,
       timestamp,
       current.id,
       expectedVersion,
     ),
     context.env.DB.prepare(
       `INSERT INTO task_events (task_id, actor_user_id, action, changes_json)
-       SELECT ?, ?, 'updated', ? WHERE changes() = 1`,
-    ).bind(current.id, identity.user.id, JSON.stringify(changes)),
+       SELECT ?, ?, ?, ? WHERE changes() = 1`,
+    ).bind(
+      current.id,
+      identity.user.id,
+      completing ? 'recurrence_completed' : 'updated',
+      JSON.stringify(changes),
+    ),
     auditStatement(
       context,
       identity.auditUserId,
@@ -751,14 +986,32 @@ export async function updateTask(context: AppContext) {
     const outbox = taskNotificationOutboxStatement(context.env, assignmentNotification, requestId);
     if (outbox) statements.push(outbox);
   }
+  // Guard attachment writes with the original revision inside the same transaction.
+  // Running them before the task UPDATE avoids timestamp collisions on a rejected revision.
+  const labelStatements: SqlStatement[] = [];
+  if (labelIds !== undefined) {
+    labelStatements.push(
+      context.env.DB.prepare(
+        `DELETE FROM task_labels WHERE task_id=? AND label_id IN (SELECT id FROM labels WHERE owner_user_id IS NULL OR owner_user_id=?) AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND version=?)`,
+      ).bind(current.id, identity.user.id, current.id, expectedVersion),
+    );
+    for (const id of labelIds)
+      labelStatements.push(
+        context.env.DB.prepare(
+          `INSERT OR IGNORE INTO task_labels(task_id,label_id) SELECT id,? FROM tasks WHERE id=? AND version=?`,
+        ).bind(id, current.id, expectedVersion),
+      );
+  }
+  statements.unshift(...labelStatements);
   const results = await context.env.DB.batch(statements);
   // D1 reports total_changes(), which includes FTS trigger writes, so a committed update is
   // changes > 0 (not exactly 1); zero means the version guard matched no row.
-  if (!results[0]?.meta.changes) {
+  if (!results[labelStatements.length]?.meta.changes) {
     const detail = await loadTaskDetail(context, identity, taskKey);
     return context.json({ error: 'version_conflict', ...(detail ?? {}) }, 409);
   }
   await publishInvalidation(context, 'task', taskKey);
+  scheduleTaskWebhooks(context, taskKey, 'task.updated');
   if (assignmentNotification) scheduleNotifications(context, [assignmentNotification]);
   const detail = await loadTaskDetail(context, identity, taskKey);
   return detail ? context.json(detail) : context.json({ error: 'not_found' }, 404);
@@ -769,12 +1022,30 @@ export async function createComment(context: AppContext) {
   if (!identity) return context.json({ error: 'forbidden' }, 403);
   const task = await accessibleTask(context, identity.user.id, context.req.param('taskKey') ?? '');
   if (!task) return context.json({ error: 'not_found' }, 404);
-  const input = await context.req.json<{ body?: unknown }>();
+  const input = await context.req.json<{ body?: unknown; mutationKey?: unknown }>();
   const body = typeof input.body === 'string' ? input.body.trim() : '';
   if (!body || body.length > 5000) return context.json({ error: 'invalid_comment' }, 400);
   const mentionCandidates = await mentionedUserIds(context.env, body);
   const mentions = await accessibleNotificationUserIds(context, task.id, mentionCandidates);
-  const mutationKey = crypto.randomUUID();
+  if (
+    input.mutationKey !== undefined &&
+    (typeof input.mutationKey !== 'string' || !/^[a-zA-Z0-9-]{1,128}$/.test(input.mutationKey))
+  )
+    return context.json({ error: 'invalid_comment' }, 400);
+  const mutationKey = input.mutationKey
+    ? await taskKeyForCreation(identity.user.id, `comment-${task.id}-${input.mutationKey}`)
+    : crypto.randomUUID();
+  const existing = input.mutationKey
+    ? await context.env.DB.prepare(`SELECT c.id, c.body, c.created_at, c.updated_at, c.edited_at, c.author_user_id,
+    COALESCE(NULLIF(TRIM(u.first_name || ' ' || u.last_name), ''), u.email) AS author_name, u.email AS author_email
+    FROM task_comments c JOIN users u ON u.id = c.author_user_id WHERE c.mutation_key = ? AND c.task_id = ? AND c.author_user_id = ?`)
+        .bind(mutationKey, task.id, identity.user.id)
+        .first<CommentRow>()
+    : null;
+  if (existing)
+    return existing.body === body
+      ? context.json({ comment: publicComment(existing, identity.user.id) })
+      : context.json({ error: 'conflict' }, 409);
   const requestId =
     context.get('requestId') ??
     context.req.header('cf-ray') ??
@@ -918,4 +1189,137 @@ export async function deleteComment(context: AppContext) {
   return results[0]?.meta.changes
     ? context.body(null, 204)
     : context.json({ error: 'not_found' }, 404);
+}
+
+async function resolveProjectParent(
+  c: AppContext,
+  user: number,
+  key: string | null | undefined,
+  workspace: number,
+  self?: number,
+): Promise<{ id: number } | null | false> {
+  if (!key) return null;
+  const p = await c.env.DB.prepare(
+    `SELECT p.id FROM projects p WHERE p.project_key=? AND p.workspace_id=? AND p.project_type='shared' AND p.archived_at IS NULL AND ${projectAccess}`,
+  )
+    .bind(key, workspace, user)
+    .first<{ id: number }>();
+  if (!p) return false;
+  if (self) {
+    const cycle = await c.env.DB.prepare(
+      `WITH RECURSIVE a(id) AS (SELECT ? UNION SELECT p.parent_project_id FROM projects p JOIN a ON p.id=a.id WHERE p.parent_project_id IS NOT NULL) SELECT 1 FROM a WHERE id=?`,
+    )
+      .bind(p.id, self)
+      .first();
+    if (cycle) return false;
+  }
+  return p;
+}
+async function resolveLabelIds(
+  c: AppContext,
+  user: number,
+  workspace: number,
+  input: { labelIds?: number[] | undefined; labels?: string[] | undefined },
+): Promise<number[] | undefined | false> {
+  if (input.labelIds === undefined && input.labels === undefined) return undefined;
+  const rows = await c.env.DB.prepare(
+    'SELECT id,slug,name FROM labels WHERE workspace_id=? AND (owner_user_id IS NULL OR owner_user_id=?)',
+  )
+    .bind(workspace, user)
+    .all<{ id: number; slug: string; name: string }>();
+  const ids = new Set(input.labelIds ?? []);
+  for (const name of input.labels ?? []) {
+    const matches = rows.results.filter((l) => l.slug.toLowerCase() === name.toLowerCase());
+    if (matches.length !== 1 || !matches[0]) return false;
+    ids.add(matches[0].id);
+  }
+  if ([...ids].some((id) => !rows.results.some((l) => l.id === id))) return false;
+  return [...ids];
+}
+
+/** Each transition and its history/audit commit in one version-guarded transaction. */
+async function setTaskArchived(
+  context: AppContext,
+  taskKey: string,
+  archived: boolean,
+  ifMatch = context.req.header('If-Match'),
+) {
+  const identity = await requireTasksSession(context);
+  if (!identity) return context.json({ error: 'unauthorized' }, 401);
+  const current = await context.env.DB.prepare(
+    `SELECT t.id, t.version, t.archived_at FROM tasks t JOIN projects p ON p.id = t.project_id
+     WHERE t.task_key = ? AND p.archived_at IS NULL AND ${projectEditAccess}`,
+  )
+    .bind(taskKey, identity.user.id)
+    .first<{ id: number; version: number; archived_at: string | null }>();
+  if (!current) return context.json({ error: 'forbidden' }, 403);
+  if (context.get('mobileAdapter') && !ifMatch)
+    return context.json({ error: 'if_match_required' }, 428);
+  if (ifMatch) {
+    const match = /^"([1-9][0-9]*)"$/.exec(ifMatch);
+    if (!match) return context.json({ error: 'invalid_if_match' }, 400);
+    if (!Number.isSafeInteger(Number(match[1])) || Number(match[1]) !== current.version)
+      return context.json({ error: 'version_conflict' }, 409);
+  }
+  if (Boolean(current.archived_at) === archived)
+    return context.json({ key: taskKey, version: current.version });
+  const action = archived ? 'archived' : 'restored';
+  const changes = { archived: { before: Boolean(current.archived_at), after: archived } };
+  const results = await context.env.DB.batch([
+    context.env.DB.prepare(
+      `UPDATE tasks SET archived_at = ${archived ? "strftime('%Y-%m-%dT%H:%M:%SZ','now')" : 'NULL'},
+       version = version + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+       WHERE id = ? AND version = ?`,
+    ).bind(current.id, current.version),
+    context.env.DB.prepare(
+      `INSERT INTO task_events (task_id, actor_user_id, action, changes_json)
+       SELECT ?, ?, ?, ? WHERE changes() = 1`,
+    ).bind(current.id, identity.user.id, action, JSON.stringify(changes)),
+    auditStatement(
+      context,
+      identity.auditUserId,
+      'task',
+      taskKey,
+      `task.${action}`,
+      changes,
+      undefined,
+      true,
+    ),
+  ]);
+  if (!results[0]?.meta.changes) return context.json({ error: 'version_conflict' }, 409);
+  await publishInvalidation(context, 'task', taskKey);
+  return context.json({ key: taskKey, version: current.version + 1 });
+}
+
+export async function archiveTask(context: AppContext) {
+  return setTaskArchived(context, context.req.param('taskKey') ?? '', true);
+}
+
+export async function restoreTask(context: AppContext) {
+  return setTaskArchived(context, context.req.param('taskKey') ?? '', false);
+}
+
+/** Partial success is intentional: each authorized task commits independently and safely. */
+export async function bulkTasks(context: AppContext) {
+  if (!(await requireTasksSession(context))) return context.json({ error: 'unauthorized' }, 401);
+  const parsed = bulkTaskSchema.safeParse(await context.req.json());
+  if (!parsed.success)
+    return context.json({ error: 'invalid_bulk', issues: parsed.error.issues }, 400);
+  const updated: string[] = [];
+  const failed: Array<{ key: string; error: string }> = [];
+  const { kind, ...patch } = parsed.data.action;
+  for (const key of new Set(parsed.data.taskKeys)) {
+    const version = parsed.data.versions?.[key];
+    const ifMatch = version === undefined ? context.req.header('If-Match') : `"${version}"`;
+    const response =
+      kind === 'archive' || kind === 'restore'
+        ? await setTaskArchived(context, key, kind === 'archive', ifMatch)
+        : await updateTaskFields(context, key, patch, ifMatch);
+    if (response.ok) updated.push(key);
+    else {
+      const body = (await response.json()) as { error: string };
+      failed.push({ key, error: body.error });
+    }
+  }
+  return context.json({ updated, failed });
 }

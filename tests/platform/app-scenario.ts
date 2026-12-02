@@ -74,6 +74,209 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
       await backend?.dispose();
     });
 
+    it('round-trips independent planning, audits edits, and supports legacy date clears', async () => {
+      const input = {
+        title: 'Planning contract',
+        description: '',
+        status: 'not_started',
+        priority: null,
+        effort: null,
+        assigneeEmail: null,
+        dueDate: '2027-03-14',
+        dueTime: '02:30',
+        dueTimezone: 'America/New_York',
+        durationMinutes: 45,
+        deadlineDate: '2027-03-10',
+        projectKey: tenantProfile.defaultProjectKey,
+        taskTypes: [],
+      };
+      const created = await call('/api/tasks', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify(input),
+      });
+      expect(created.status).toBe(201);
+      const { task } = (await created.json()) as { task: { key: string; version: number } };
+      const update = (patch: unknown) =>
+        call(`/api/tasks/${task.key}`, {
+          method: 'PATCH',
+          headers: headers(),
+          body: JSON.stringify(patch),
+        });
+      const read = async () =>
+        (await (await call(`/api/tasks/${task.key}`, { headers: headers() })).json()) as {
+          task: Record<string, unknown>;
+        };
+      expect((await read()).task).toMatchObject({
+        dueTime: '02:30',
+        dueTimezone: 'America/New_York',
+        durationMinutes: 45,
+        deadlineDate: '2027-03-10',
+      });
+      for (const invalid of [
+        { dueTimezone: 'Invalid/Zone' },
+        { dueTime: '24:00' },
+        { durationMinutes: 0 },
+        { dueTimezone: null },
+      ]) {
+        expect((await update(invalid)).status).toBe(400);
+      }
+      expect((await update({ title: 'Legacy edit', dueDate: '2027-11-07' })).status).toBe(200);
+      expect((await read()).task).toMatchObject({
+        dueDate: '2027-11-07',
+        dueTime: '02:30',
+        deadlineDate: '2027-03-10',
+      });
+      expect((await update({ dueDate: null })).status).toBe(200);
+      const detail = (await read()).task;
+      expect(detail).toMatchObject({
+        dueDate: null,
+        dueTime: null,
+        dueTimezone: null,
+        durationMinutes: 45,
+        deadlineDate: '2027-03-10',
+      });
+      expect(JSON.stringify(detail.activity)).toContain('dueTime');
+      expect((await update({ deadlineDate: null, durationMinutes: null })).status).toBe(200);
+      expect((await read()).task).toMatchObject({ deadlineDate: null, durationMinutes: null });
+      expect((await update({ dueTime: '09:00', dueTimezone: 'UTC' })).status).toBe(400);
+      const list = await call('/api/tasks?view=all', { headers: headers() });
+      expect(JSON.stringify(await list.json())).toContain('deadlineDate');
+      const badCreate = await call('/api/tasks', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({ ...input, dueDate: null }),
+      });
+      expect(badCreate.status).toBe(400);
+    }, 30_000);
+
+    it('atomically advances recurring completions, rejects stale versions and supports permanent completion', async () => {
+      const created = await call('/api/tasks', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({
+          title: 'Recurring test',
+          description: '',
+          status: 'not_started',
+          priority: null,
+          effort: null,
+          assigneeEmail: null,
+          dueDate: '2024-01-31',
+          dueTime: '02:30',
+          dueTimezone: 'America/New_York',
+          durationMinutes: 45,
+          deadlineDate: '2024-01-15',
+          projectKey: tenantProfile.defaultProjectKey,
+          taskTypes: [],
+          recurrence: { frequency: 'monthly', interval: 1, mode: 'scheduled' },
+        }),
+      });
+      expect(created.status).toBe(201);
+      const { task } = (await created.json()) as {
+        task: { key: string; version: number; recurrence: unknown };
+      };
+      expect(task.recurrence).toBeTruthy();
+      const complete = () =>
+        call(`/api/tasks/${task.key}`, {
+          method: 'PATCH',
+          headers: headers({ 'If-Match': `"${task.version}"` }),
+          body: JSON.stringify({ status: 'done' }),
+        });
+      const attempts = await Promise.all([complete(), complete()]);
+      expect(attempts.map((response) => response.status).sort()).toEqual([200, 409]);
+      const first = attempts.find((response) => response.status === 200);
+      if (!first) throw new Error('No completion succeeded');
+      const advanced = (await first.json()) as {
+        task: {
+          status: string;
+          dueDate: string;
+          recurrenceCount: number;
+          completedAt: string | null;
+        };
+        activity?: unknown[];
+      };
+      expect(advanced.task).toMatchObject({
+        status: 'not_started',
+        dueDate: '2024-02-29',
+        dueTime: '02:30',
+        dueTimezone: 'America/New_York',
+        durationMinutes: 45,
+        deadlineDate: '2024-01-15',
+        recurrenceCount: 1,
+        completedAt: null,
+      });
+      expect((await complete()).status).toBe(409);
+      const event = await env.DB.prepare(
+        "SELECT changes_json FROM task_events WHERE task_id=(SELECT id FROM tasks WHERE task_key=?) AND action='recurrence_completed'",
+      )
+        .bind(task.key)
+        .first<{ changes_json: string }>();
+      expect(JSON.parse(event?.changes_json ?? '{}').occurrence.before).toBe('2024-01-31');
+      const events = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM task_events WHERE task_id=(SELECT id FROM tasks WHERE task_key=?) AND action='recurrence_completed'",
+      )
+        .bind(task.key)
+        .first<{ n: number }>();
+      expect(events?.n).toBe(1);
+      const second = await call(`/api/tasks/${task.key}`, {
+        method: 'PATCH',
+        headers: headers(),
+        body: JSON.stringify({ status: 'done' }),
+      });
+      expect(((await second.json()) as { task: { dueDate: string } }).task.dueDate).toBe(
+        '2024-03-31',
+      );
+      const stopped = await call(`/api/tasks/${task.key}`, {
+        method: 'PATCH',
+        headers: headers(),
+        body: JSON.stringify({ status: 'done', stopRecurrence: true }),
+      });
+      expect(((await stopped.json()) as { task: unknown }).task).toMatchObject({
+        status: 'done',
+        recurrence: null,
+      });
+    }, 30_000);
+
+    it('finishes the last occurrence at untilDate and leaves non-recurring completions unchanged', async () => {
+      for (const recurrence of [
+        null,
+        { frequency: 'daily', interval: 1, mode: 'scheduled', untilDate: '2024-01-01' },
+      ]) {
+        const created = await call('/api/tasks', {
+          method: 'POST',
+          headers: headers(),
+          body: JSON.stringify({
+            title: 'Last occurrence',
+            description: '',
+            status: 'in_progress',
+            priority: null,
+            effort: null,
+            assigneeEmail: null,
+            dueDate: '2024-01-01',
+            projectKey: tenantProfile.defaultProjectKey,
+            taskTypes: [],
+            recurrence,
+          }),
+        });
+        expect(created.status).toBe(201);
+        const { task } = (await created.json()) as { task: { key: string } };
+        const response = await call(`/api/tasks/${task.key}`, {
+          method: 'PATCH',
+          headers: headers(),
+          body: JSON.stringify({ status: 'done' }),
+        });
+        expect(response.status).toBe(200);
+        const result = (await response.json()) as { task: { completedAt: string | null } };
+        expect(result.task).toMatchObject({
+          status: 'done',
+          recurrence: null,
+          recurrenceCount: recurrence ? 1 : 0,
+          dueDate: '2024-01-01',
+        });
+        expect(result.task.completedAt).not.toBeNull();
+      }
+    }, 30_000);
+
     it('reports the release on the session bootstrap', async () => {
       const configured = { ...env, GOOGLE_CLIENT_ID: 'scenario', GOOGLE_CLIENT_SECRET: 'scenario' };
       const response = await app.request(
@@ -206,6 +409,172 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
       expect(agentReads).toBe(1);
       expect(batchSizes).toEqual([3]);
     });
+
+    it('archives, restores and bulk edits with versions, history, audit, and per-task access', async () => {
+      const create = async (title: string) => {
+        const response = await call('/api/tasks', {
+          method: 'POST',
+          headers: headers(),
+          body: JSON.stringify({
+            title,
+            description: '',
+            status: 'in_progress',
+            priority: null,
+            effort: null,
+            assigneeEmail: null,
+            dueDate: null,
+            projectKey: tenantProfile.defaultProjectKey,
+            taskTypes: [],
+          }),
+        });
+        expect(response.status).toBe(201);
+        return ((await response.json()) as { task: { key: string } }).task.key;
+      };
+      const key = await create('Archive and restore');
+      const key2 = await create('Bulk field edits');
+      const state = () =>
+        env.DB.prepare(
+          'SELECT archived_at, version, status, priority, due_date FROM tasks WHERE task_key = ?',
+        )
+          .bind(key)
+          .first<{
+            archived_at: string | null;
+            version: number;
+            status: string;
+            priority: string | null;
+            due_date: string | null;
+          }>();
+      const archive = (version: string) =>
+        call(`/api/tasks/${key}`, { method: 'DELETE', headers: headers({ 'If-Match': version }) });
+      expect((await archive('bad')).status).toBe(400);
+      expect((await archive('"2"')).status).toBe(409);
+      expect((await archive('"1"')).status).toBe(200);
+      expect(await state()).toMatchObject({ archived_at: expect.any(String), version: 2 });
+      expect((await call(`/api/tasks/${key}`, { headers: headers() })).status).toBe(404);
+      expect((await archive('"2"')).status).toBe(200);
+      expect((await state())?.version).toBe(2);
+      expect(
+        (
+          await call(`/api/tasks/${key}/restore`, {
+            method: 'POST',
+            headers: headers({ 'If-Match': '"1"' }),
+          })
+        ).status,
+      ).toBe(409);
+      expect(
+        (
+          await call(`/api/tasks/${key}/restore`, {
+            method: 'POST',
+            headers: headers({ 'If-Match': '"2"' }),
+          })
+        ).status,
+      ).toBe(200);
+      expect(await state()).toMatchObject({ archived_at: null, version: 3 });
+      const history = await env.DB.prepare(
+        "SELECT action FROM task_events WHERE task_id = (SELECT id FROM tasks WHERE task_key = ?) AND action IN ('archived', 'restored') ORDER BY id",
+      )
+        .bind(key)
+        .all<{ action: string }>();
+      expect(history.results.map((row) => row.action)).toEqual(['archived', 'restored']);
+      const audit = await env.DB.prepare(
+        "SELECT action FROM audit_events WHERE entity_key = ? AND action IN ('task.archived', 'task.restored') ORDER BY id",
+      )
+        .bind(key)
+        .all<{ action: string }>();
+      expect(audit.results.map((row) => row.action)).toEqual(['task.archived', 'task.restored']);
+      const bulk = (taskKeys: string[], action: unknown, customHeaders = headers()) =>
+        call('/api/tasks/bulk', {
+          method: 'POST',
+          headers: customHeaders,
+          body: JSON.stringify({ taskKeys, action }),
+        });
+      expect((await bulk([], { kind: 'archive' })).status).toBe(400);
+      expect((await bulk(Array(101).fill(key), { kind: 'archive' })).status).toBe(400);
+      expect((await bulk([key], { kind: 'dueDate', dueDate: 'invalid' })).status).toBe(400);
+      for (const action of [
+        { kind: 'status', status: 'done' },
+        { kind: 'priority', priority: 'high' },
+        { kind: 'dueDate', dueDate: '2027-01-01' },
+        { kind: 'project', projectKey: tenantProfile.defaultProjectKey },
+        { kind: 'archive' },
+        { kind: 'restore' },
+      ]) {
+        const response = await bulk([key, key2, key, 'missing-task'], action);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({
+          updated: [key, key2],
+          failed: [{ key: 'missing-task', error: 'forbidden' }],
+        });
+      }
+      const guarded = await call('/api/tasks/bulk', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({
+          taskKeys: [key, key2],
+          action: { kind: 'priority', priority: 'low' },
+          versions: {
+            [key]: 1,
+            [key2]: (
+              await env.DB.prepare('SELECT version FROM tasks WHERE task_key = ?')
+                .bind(key2)
+                .first<{ version: number }>()
+            )?.version,
+          },
+        }),
+      });
+      expect(await guarded.json()).toEqual({
+        updated: [key2],
+        failed: [{ key, error: 'version_conflict' }],
+      });
+      expect(await state()).toMatchObject({
+        status: 'done',
+        priority: 'high',
+        due_date: '2027-01-01',
+        archived_at: null,
+      });
+      await env.DB.prepare(
+        "INSERT INTO users (email, first_name) VALUES ('archive-viewer@example.test', 'Viewer')",
+      ).run();
+      const viewer = await env.DB.prepare(
+        "SELECT id FROM users WHERE email = 'archive-viewer@example.test'",
+      ).first<{ id: number }>();
+      await env.DB.prepare(
+        "INSERT INTO user_permissions (user_id, permission_key) VALUES (?, 'tasks.view')",
+      )
+        .bind(viewer?.id)
+        .run();
+      await env.DB.prepare(
+        "INSERT INTO workspace_members (workspace_id, user_id, role) SELECT id, ?, 'member' FROM workspaces",
+      )
+        .bind(viewer?.id)
+        .run();
+      const token = await signSession(
+        env,
+        { id: Number(viewer?.id), email: 'archive-viewer@example.test' },
+        ['tasks.view'],
+      );
+      const prefix = tenantProfile.security.cookiePrefix;
+      const viewerHeaders = {
+        ...headers(),
+        Cookie: `${prefix}_session=${token}; ${prefix}_csrf=${CSRF}`,
+      };
+      const before = await state();
+      expect(
+        (await call(`/api/tasks/${key}`, { method: 'DELETE', headers: viewerHeaders })).status,
+      ).toBe(403);
+      expect(
+        (await call(`/api/tasks/${key}/restore`, { method: 'POST', headers: viewerHeaders }))
+          .status,
+      ).toBe(403);
+      expect(await (await bulk([key, key2], { kind: 'archive' }, viewerHeaders)).json()).toEqual({
+        updated: [],
+        failed: [
+          { key, error: 'forbidden' },
+          { key: key2, error: 'forbidden' },
+        ],
+      });
+      expect(await state()).toEqual(before);
+    }, 30_000);
 
     it('commits a task PATCH instead of reporting a version conflict', async () => {
       const created = await call('/api/tasks', {

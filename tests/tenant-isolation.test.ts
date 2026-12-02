@@ -388,6 +388,7 @@ describe.runIf(tenantProfile.tasks.apiMode === 'legacy')('deployment tenant isol
       'email_digests:tenant_configuration_mismatch',
       'operational_log_retention:tenant_configuration_mismatch',
       'portal_alert_retry:tenant_configuration_mismatch',
+      'task_reminders:tenant_configuration_mismatch',
     ]);
     onlyIdentityQueries(queries.slice(mark));
     expect(foreign.prepare('SELECT total_changes() AS count').get()).toEqual(foreignChanges);

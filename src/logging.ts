@@ -19,6 +19,10 @@ export type OperationalEvent = {
   details?: Record<string, unknown>;
 };
 
+export function redactIntegrationPath(path: string) {
+  return path.replace(/^\/api\/calendar\/[^/]+$/, '/api/calendar/[redacted].ics');
+}
+
 const limit = (value: string, length: number) =>
   value.replaceAll(/\s+/g, ' ').trim().slice(0, length);
 
@@ -102,7 +106,7 @@ export const requestLogger: MiddlewareHandler<LoggingAppEnv> = async (context, n
         requestId,
         environment: context.env.ENVIRONMENT,
         method: context.req.method,
-        path: new URL(context.req.url).pathname,
+        path: redactIntegrationPath(new URL(context.req.url).pathname),
         status: context.res.status,
         durationMs: Date.now() - startedAt,
       }),
@@ -118,7 +122,7 @@ export async function logUnhandledError(
 ) {
   const requestId =
     requestIdOverride ?? request.headers.get('cf-ray') ?? request.headers.get('x-request-id');
-  const path = new URL(request.url).pathname;
+  const path = redactIntegrationPath(new URL(request.url).pathname);
   console.error(
     JSON.stringify({
       type: 'unhandled_error',

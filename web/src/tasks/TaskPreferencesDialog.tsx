@@ -8,6 +8,7 @@ import type {
   TaskCreationMode,
 } from '../api/types';
 import { Modal } from '../ui/Modal';
+import { PushSubscriptions } from './PushSubscriptions';
 
 const choices: Array<{
   value: TaskCreationMode;
@@ -378,6 +379,7 @@ export function TaskPreferencesDialog({
           </button>
         </div>
       </form>
+      <PushSubscriptions />
     </Modal>
   );
 }

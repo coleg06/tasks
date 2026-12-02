@@ -1,8 +1,10 @@
 import { Command, EyeOff, Keyboard, ListTodo, Plus, Search, Settings, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { evaluateFilterQuery, parseFilterQuery } from '../../../shared/filter-query';
 import { addLocalDays } from '../../../shared/local-date';
 import { defaultRuntimeFeatures } from '../../../shared/runtime-features';
 import { tenantProfile } from '../../../shared/tenant-profile';
+import { useSavedFilters } from '../api/customization';
 import {
   useAssignedEventWorkItems,
   useAssignees,
@@ -18,13 +20,16 @@ import { AssignedEventWork } from '../events/AssignedEventWork';
 import { useHotkeys } from '../hooks/useHotkeys';
 import { ProjectSettingsDialog } from '../projects/ProjectSettingsDialog';
 import { useTasksSearch, useUpdateSearch } from '../router';
+import { BulkActionBar } from '../tasks/BulkActionBar';
 import { CommandPalette } from '../tasks/CommandPalette';
 import { Composer } from '../tasks/Composer';
 import { activeFilterCount, filterTasks } from '../tasks/filters';
 import { type TaskGrouping, taskGroups, taskViewGroups } from '../tasks/grouping';
+import { ProjectTaskSections } from '../tasks/ProjectTaskSections';
 import { ownOverdueTasks } from '../tasks/reschedule';
-import { sortTasks } from '../tasks/sorting';
+import { sortCalendarTasks, sortTasks } from '../tasks/sorting';
 import { TaskBoard } from '../tasks/TaskBoard';
+import { TaskCalendar } from '../tasks/TaskCalendar';
 import { TaskCreateSheet } from '../tasks/TaskCreateSheet';
 import { TaskDetail } from '../tasks/TaskDetail';
 import { AddFilterMenu, TaskFilterChips } from '../tasks/TaskFilterBar';
@@ -32,6 +37,7 @@ import { TaskRow } from '../tasks/TaskRow';
 import { TaskSortMenu } from '../tasks/TaskSortMenu';
 import { useTaskCalendar } from '../tasks/useTaskCalendar';
 import { Modal } from '../ui/Modal';
+import { Toast } from '../ui/Toast';
 
 const skeletonRows = Array.from({ length: 8 }, (_, index) => `skeleton-${index}`);
 
@@ -48,6 +54,7 @@ const shortcutRows = [
 
 export function TasksPage() {
   const search = useTasksSearch();
+  const savedFilters = useSavedFilters();
   const updateSearch = useUpdateSearch();
   const bootstrap = useBootstrap();
   const permissions = bootstrap.data?.permissions ?? [];
@@ -70,6 +77,7 @@ export function TasksPage() {
   const rescheduling = reschedule.isPending;
   const [rescheduleResult, setRescheduleResult] = useState('');
 
+  const [calendarDueDate, setCalendarDueDate] = useState<string>();
   const [draftQuery, setDraftQuery] = useState(search.q ?? '');
   const [quickComposerOpen, setQuickComposerOpen] = useState(false);
   const [creationDefaults, setCreationDefaults] = useState<TaskPatch>();
@@ -77,6 +85,8 @@ export function TasksPage() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selectionAnchor, setSelectionAnchor] = useState<string>();
   const [focusIndex, setFocusIndex] = useState(0);
 
   // Keep the search field aligned when URL navigation (back/forward or clear) updates `q`.
@@ -128,6 +138,7 @@ export function TasksPage() {
   const taskCreationMode = bootstrap.data?.user?.task_creation_mode ?? 'guided';
 
   function openTaskCreation() {
+    setCalendarDueDate(undefined);
     if (!composerProject) return;
     setCreationDefaults(undefined);
     if (taskCreationMode === 'quick') setQuickComposerOpen(true);
@@ -140,21 +151,34 @@ export function TasksPage() {
 
   const filters = useMemo(
     () => ({
+      ...(search.label ? { label: search.label } : {}),
       ...(search.status ? { status: search.status } : {}),
       ...(search.assignee ? { assignee: search.assignee } : {}),
       ...(search.priority ? { priority: search.priority } : {}),
       ...(search.due ? { due: search.due } : {}),
     }),
-    [search.assignee, search.due, search.priority, search.status],
+    [search.assignee, search.due, search.priority, search.status, search.label],
   );
 
-  const filteredRows = useMemo(
-    () => filterTasks(tasks.data ?? [], filters, currentEmail, hideAgentTasks, today),
-    [currentEmail, filters, hideAgentTasks, tasks.data, today],
-  );
+  const filteredRows = useMemo(() => {
+    const base = filterTasks(tasks.data ?? [], filters, currentEmail, hideAgentTasks, today);
+    if (!search.filter) return base;
+    const saved = savedFilters.data?.find((f) => f.key === search.filter);
+    if (!saved) return [];
+    try {
+      const ast = parseFilterQuery(saved.query);
+      return base.filter((t) => evaluateFilterQuery(ast, t, { currentEmail }));
+    } catch {
+      return [];
+    }
+  }, [currentEmail, filters, hideAgentTasks, tasks.data, today, search.filter, savedFilters.data]);
   const rows = useMemo(
-    () => sortTasks(filteredRows, search.sort ?? 'smart'),
-    [filteredRows, search.sort],
+    () =>
+      (effectiveView === 'today' || effectiveView === 'upcoming') &&
+      (!search.sort || search.sort === 'smart')
+        ? sortCalendarTasks(filteredRows)
+        : sortTasks(filteredRows, search.sort ?? 'smart'),
+    [effectiveView, filteredRows, search.sort],
   );
 
   const groups = taskViewGroups(rows, effectiveView, search.group, search.layout, {
@@ -183,6 +207,35 @@ export function TasksPage() {
       `${result.succeeded} rescheduled. ${result.errors.map((error) => `${error.key}: ${error.message}`).join('; ')}`,
     );
   }
+  const visibleSelection = rows.filter((task) => selected.has(task.key));
+  function selectTask(key: string, shift: boolean) {
+    const start = rows.findIndex((task) => task.key === selectionAnchor);
+    const end = rows.findIndex((task) => task.key === key);
+    const range =
+      shift && start >= 0
+        ? rows.slice(Math.min(start, end), Math.max(start, end) + 1)
+        : rows.filter((task) => task.key === key);
+    setSelected((current) => {
+      const next = new Set(current);
+      const selecting = !current.has(key);
+      for (const task of range) {
+        if (!(canManage || editableProjects.some((project) => project.key === task.project.key)))
+          continue;
+        if (selecting) {
+          if (next.size < 100) next.add(task.key);
+        } else next.delete(task.key);
+      }
+      return next;
+    });
+    setSelectionAnchor(key);
+  }
+  useEffect(() => {
+    const visible = new Set(rows.map((task) => task.key));
+    setSelected((current) => {
+      const next = new Set([...current].filter((key) => visible.has(key)));
+      return next.size === current.size ? current : next;
+    });
+  }, [rows]);
   const focused = rows[focusIndex];
 
   useHotkeys([
@@ -192,7 +245,9 @@ export function TasksPage() {
     { key: 'Enter', run: () => focused && updateSearch({ task: focused.key }) },
     {
       key: 'Escape',
+      whileTyping: true,
       run: () => {
+        setSelected(new Set());
         if (search.task) updateSearch({ task: undefined });
         else setQuickComposerOpen(false);
       },
@@ -216,12 +271,15 @@ export function TasksPage() {
       : viewLabels[search.view];
   const eventRows = assignedEventWork.data ?? [];
   const total = (tasks.data?.length ?? 0) + eventRows.length;
-  const hasFilters = activeFilterCount(filters) > 0 || Boolean(search.q) || hideAgentTasks;
+  const hasFilters =
+    activeFilterCount(filters) > 0 || Boolean(search.q) || Boolean(search.filter) || hideAgentTasks;
 
   function clearAllFilters() {
     setDraftQuery('');
     updateSearch({
       q: undefined,
+      label: undefined,
+      filter: undefined,
       status: undefined,
       assignee: undefined,
       priority: undefined,
@@ -386,6 +444,8 @@ export function TasksPage() {
             onChange={(patchFilters) => updateSearch(patchFilters)}
             onClear={() =>
               updateSearch({
+                label: undefined,
+                filter: undefined,
                 status: undefined,
                 assignee: undefined,
                 priority: undefined,
@@ -396,6 +456,16 @@ export function TasksPage() {
         ) : null}
       </div>
 
+      <button
+        type="button"
+        className="button-quiet"
+        onClick={() =>
+          updateSearch({ viewMode: search.viewMode === 'calendar' ? undefined : 'calendar' })
+        }
+      >
+        {search.viewMode === 'calendar' ? 'List view' : 'Calendar view'}
+      </button>
+      {patch.isError && <p role="alert">Could not update task. Please try again.</p>}
       <section className="tasks-list">
         {effectiveView === 'today' && overdue.length > 0 ? (
           <fieldset
@@ -479,6 +549,22 @@ export function TasksPage() {
               Try again
             </button>
           </div>
+        ) : search.viewMode === 'calendar' ? (
+          <TaskCalendar
+            tasks={rows}
+            canEdit={(task) =>
+              canManage || editableProjects.some((p) => p.key === task.project.key)
+            }
+            onOpen={(key) => updateSearch({ task: key })}
+            onReschedule={(key, dueDate) => patch.mutate({ key, patch: { dueDate } })}
+            onCreate={(date) => {
+              if (composerProject) {
+                setCreationDefaults(undefined);
+                setCalendarDueDate(date);
+                setGuidedCreateOpen(true);
+              }
+            }}
+          />
         ) : tasks.isLoading ? (
           skeletonRows.map((id) => <div className="task-row is-skeleton" key={id} />)
         ) : search.layout === 'board' ? (
@@ -491,9 +577,20 @@ export function TasksPage() {
             hideProject={Boolean(search.project)}
             onOpen={(key) => updateSearch({ task: key })}
             onAdd={(defaults) => {
+              setCalendarDueDate(undefined);
               setCreationDefaults(defaults);
               setGuidedCreateOpen(true);
             }}
+          />
+        ) : search.project && !search.group ? (
+          <ProjectTaskSections
+            key={search.project}
+            sort={search.sort ?? 'smart'}
+            project={search.project}
+            tasks={rows}
+            canEdit={canManage || editableProjects.some((p) => p.key === search.project)}
+            onOpen={(key) => updateSearch({ task: key })}
+            openKey={search.task}
           />
         ) : rows.length === 0 && eventRows.length === 0 && !assignedEventWork.isLoading ? (
           <div className="tasks-empty">
@@ -537,6 +634,8 @@ export function TasksPage() {
                   isFocused={rows[focusIndex]?.key === task.key}
                   isOpen={search.task === task.key}
                   key={task.key}
+                  selected={selected.has(task.key)}
+                  onSelect={(shift) => selectTask(task.key, shift)}
                   onOpen={(key) => updateSearch({ task: key })}
                   task={task}
                 />
@@ -558,12 +657,26 @@ export function TasksPage() {
         ) : null}
       </section>
 
+      <Toast />
+      <BulkActionBar
+        tasks={visibleSelection}
+        projects={editableProjects}
+        onClear={() => setSelected(new Set())}
+        onUpdated={(keys) =>
+          setSelected((current) => new Set([...current].filter((key) => !keys.includes(key))))
+        }
+      />
       {canViewTasks && search.task ? (
-        <TaskDetail onClose={() => updateSearch({ task: undefined })} taskKey={search.task} />
+        <TaskDetail
+          onOpen={(key) => updateSearch({ task: key })}
+          onClose={() => updateSearch({ task: undefined })}
+          taskKey={search.task}
+        />
       ) : null}
 
       {composerProject ? (
         <TaskCreateSheet
+          initialDueDate={calendarDueDate}
           initialProjectKey={creationDefaults?.projectKey ?? composerProject}
           initialValues={creationDefaults}
           onCreated={(key) => {

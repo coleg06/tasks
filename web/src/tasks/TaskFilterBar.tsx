@@ -1,6 +1,7 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronRight, ListFilter, X } from 'lucide-react';
 import { tenantProfile } from '../../../shared/tenant-profile';
+import { type Label, useLabels } from '../api/customization';
 import type { Assignee, TaskStatus } from '../api/types';
 import { priorityLabels, statusLabels, statusOrder } from '../api/types';
 import { FilterMenu, type FilterOption } from '../ui/FilterMenu';
@@ -36,8 +37,13 @@ const dueOptions: FilterOption[] = [
   { value: 'none', label: 'No due date' },
 ];
 
-export function taskFacets(assignees: Assignee[]): Facet[] {
+export function taskFacets(assignees: Assignee[], labels: Label[] = []): Facet[] {
   return [
+    {
+      id: 'label',
+      label: 'Label',
+      options: labels.map((l) => ({ value: String(l.id), label: l.name })),
+    },
     { id: 'status', label: 'Status', options: statusOptions },
     {
       id: 'assignee',
@@ -78,7 +84,8 @@ export function TaskFilterChips({
   onChange: (patch: Partial<TaskFilterState>) => void;
   onClear: () => void;
 }) {
-  const active = taskFacets(assignees).filter((facet) => Boolean(filters[facet.id]));
+  const labels = useLabels();
+  const active = taskFacets(assignees, labels.data).filter((facet) => Boolean(filters[facet.id]));
   if (active.length === 0) return null;
 
   return (
@@ -121,7 +128,8 @@ export function AddFilterMenu({
   filters: TaskFilterState;
   onChange: (patch: Partial<TaskFilterState>) => void;
 }) {
-  const available = taskFacets(assignees).filter((facet) => !filters[facet.id]);
+  const labels = useLabels();
+  const available = taskFacets(assignees, labels.data).filter((facet) => !filters[facet.id]);
   if (available.length === 0) return null;
 
   return (

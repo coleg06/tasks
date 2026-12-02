@@ -2,6 +2,7 @@ import type { TaskSummary } from '../api/types';
 
 export const taskSorts = [
   'smart',
+  'manual',
   'due_asc',
   'due_desc',
   'created_desc',
@@ -41,8 +42,29 @@ export function sortTasks(tasks: TaskSummary[], sort: TaskSort): TaskSummary[] {
 
   return [...tasks].sort((left, right) => {
     let compared = 0;
-    if (sort === 'due_asc') compared = compareNullable(left.dueDate, right.dueDate, 'asc');
-    if (sort === 'due_desc') compared = compareNullable(left.dueDate, right.dueDate, 'desc');
+    if (sort === 'manual') {
+      const a = left.manualSortKey ?? null;
+      const b = right.manualSortKey ?? null;
+      compared = a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1;
+    }
+    if (sort === 'due_asc' || sort === 'due_desc') {
+      const date = compareNullable(
+        left.dueDate,
+        right.dueDate,
+        sort === 'due_asc' ? 'asc' : 'desc',
+      );
+      if (date) return date;
+      const leftTime = left.dueTime ?? '';
+      const rightTime = right.dueTime ?? '';
+      if (leftTime !== rightTime) return leftTime < rightTime ? -1 : 1;
+      const leftZone = left.dueTimezone ?? '';
+      const rightZone = right.dueTimezone ?? '';
+      if (leftZone !== rightZone) return leftZone < rightZone ? -1 : 1;
+      return (
+        (!leftTime && compareNullable(left.createdAt, right.createdAt, 'desc')) ||
+        right.seq - left.seq
+      );
+    }
     if (sort === 'created_desc')
       compared = compareNullable(left.createdAt, right.createdAt, 'desc');
     if (sort === 'created_asc') compared = compareNullable(left.createdAt, right.createdAt, 'asc');
@@ -52,6 +74,26 @@ export function sortTasks(tasks: TaskSummary[], sort: TaskSort): TaskSummary[] {
       compared = compareNullable(left.updatedAt, right.updatedAt, 'desc');
     if (sort === 'title_asc') compared = collator.compare(left.title, right.title);
     if (sort === 'title_desc') compared = collator.compare(right.title, left.title);
-    return compared || tieBreak(left, right);
+    return compared || (sort === 'manual' ? 0 : tieBreak(left, right));
+  });
+}
+
+/** Agenda defaults ignore status/priority while preserving stable all-day ordering. */
+export function sortCalendarTasks(tasks: TaskSummary[]): TaskSummary[] {
+  return [...tasks].sort((left, right) => {
+    if (left.dueDate !== right.dueDate) {
+      if (!left.dueDate) return 1;
+      if (!right.dueDate) return -1;
+      return left.dueDate < right.dueDate ? -1 : 1;
+    }
+    const leftTime = left.dueTime ?? '';
+    const rightTime = right.dueTime ?? '';
+    if (leftTime !== rightTime) return leftTime < rightTime ? -1 : 1;
+    const leftZone = left.dueTimezone ?? '';
+    const rightZone = right.dueTimezone ?? '';
+    if (leftZone !== rightZone) return leftZone < rightZone ? -1 : 1;
+    const sequence = leftTime ? right.seq - left.seq : left.seq - right.seq;
+    if (sequence) return sequence;
+    return left.key === right.key ? 0 : left.key < right.key ? -1 : 1;
   });
 }

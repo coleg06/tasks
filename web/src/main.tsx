@@ -12,6 +12,7 @@ import { installTenantProfile } from './tenant-branding';
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
+      networkMode: 'always',
       staleTime: 30_000,
       refetchOnWindowFocus: true,
       retry: 1,
@@ -38,3 +39,18 @@ createRoot(root).render(
     </AppErrorBoundary>
   </StrictMode>,
 );
+
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  void navigator.serviceWorker
+    .register('/sw.js')
+    .then(() => navigator.serviceWorker.ready)
+    .then((registration) => {
+      registration.active?.postMessage({
+        type: 'CACHE_ASSETS',
+        paths: [...document.querySelectorAll('script[src], link[rel="stylesheet"]')].map(
+          (element) => element.getAttribute('src') ?? element.getAttribute('href'),
+        ),
+      });
+    })
+    .catch(() => {});
+}

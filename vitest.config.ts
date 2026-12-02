@@ -28,7 +28,7 @@ function integrationTenantProfile(): Plugin {
 }
 
 const usesNeutralProfile = readFileSync(profilePath, 'utf8').includes(activeProfile);
-const include = ['tests/**/*.test.ts'];
+const include = ['tests/**/*.test.ts', 'tests/**/*.test.mjs'];
 
 export default defineConfig({
   test: {

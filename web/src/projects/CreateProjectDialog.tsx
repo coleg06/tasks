@@ -3,6 +3,7 @@ import { tenantProfile } from '../../../shared/tenant-profile';
 import { useCreateProject } from '../api/queries';
 import { useUpdateSearch } from '../router';
 import { Modal } from '../ui/Modal';
+import { type ProjectAppearance, ProjectCustomizationFields } from './ProjectCustomizationFields';
 
 export function CreateProjectDialog({
   onOpenChange,
@@ -11,7 +12,13 @@ export function CreateProjectDialog({
   onOpenChange: (open: boolean) => void;
   open: boolean;
 }) {
+  const [appearance, setAppearance] = useState<ProjectAppearance>({
+    color: null,
+    icon: null,
+    parentProjectKey: null,
+  });
   const [name, setName] = useState('');
+  const [favorite, setFavorite] = useState(false);
   const [visibility, setVisibility] = useState<'workspace' | 'private'>('workspace');
   const createProject = useCreateProject();
   const updateSearch = useUpdateSearch();
@@ -19,10 +26,12 @@ export function CreateProjectDialog({
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     createProject.mutate(
-      { name, visibility },
+      { name, visibility, favorite, ...appearance },
       {
         onSuccess: (project) => {
           setName('');
+          setFavorite(false);
+          setAppearance({ color: null, icon: null, parentProjectKey: null });
           onOpenChange(false);
           updateSearch({ project: project.key, task: undefined });
         },
@@ -58,6 +67,15 @@ export function CreateProjectDialog({
             <option value="private">Invited members only</option>
           </select>
         </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={favorite}
+            onChange={(e) => setFavorite(e.target.checked)}
+          />
+          Favorite
+        </label>
+        <ProjectCustomizationFields value={appearance} onChange={setAppearance} />
         <button className="button-primary" disabled={createProject.isPending} type="submit">
           {createProject.isPending ? 'Creating…' : 'Create project'}
         </button>

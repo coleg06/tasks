@@ -14,7 +14,14 @@
       "!!**/.ruff_cache",
       "!!**/__pycache__",
       "!!**/.venv",
-      "!!python/build"
+      "!!python/build",
+      "!!ios/.build",
+      "!!ios/.swiftpm",
+      "!!ios/DerivedData",
+      "!!ios/DerivedData-unsigned",
+      "!!ios/Tasks.xcodeproj",
+      "!!ios/release",
+      "!!ios/DerivedData-simulator"
     ]
   },
   "formatter": {

@@ -6,6 +6,13 @@ import type {
   TaskRecord as PortableTaskRecord,
 } from '../../../shared/task-domain';
 import { tenantProfile } from '../../../shared/tenant-profile';
+import {
+  cacheRead,
+  clearOfflineData,
+  type QueuedMutation,
+  readCached,
+  setOfflineAccount,
+} from '../offline/queue';
 import type {
   AccountPreferences,
   AdminData,
@@ -40,6 +47,7 @@ import type {
   InviteRow,
   Project,
   ProjectMember,
+  TaskBulkAction,
   TaskComment,
   TaskDetail,
   TaskPatch,
@@ -74,10 +82,17 @@ export class ApiError extends Error {
 }
 
 const messages: Record<string, string> = {
+  planning_migration_required:
+    'Planning is unavailable until the database upgrade completes. Your task has not been changed.',
+  invalid_planning: 'A scheduled time needs a scheduled date and a named time zone.',
   mcp_token_limit: 'You have 32 active MCP tokens. Revoke one before creating another.',
   mcp_not_configured:
     'MCP is disabled or not configured correctly. Ask your administrator to enable issuance.',
   forbidden: 'You cannot edit this project.',
+  unsafe_attachment_type: 'Choose a PDF, text, CSV, PNG, JPEG, WebP or ZIP file.',
+  attachment_too_large: 'Choose a nonempty file of 10 MiB or less.',
+  attachment_limit: 'This task already has 25 attachments.',
+  storage_not_configured: 'File storage is not configured.',
   invalid_assignee: 'That assignee cannot access this project.',
   personal_project_assignee: 'Personal tasks can only be assigned to you.',
   personal_project_locked: 'Personal projects cannot be shared or changed.',
@@ -138,7 +153,7 @@ const messages: Record<string, string> = {
 
 const csrfCookie = `${tenantProfile.security.cookiePrefix}_csrf`;
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   const method = (init?.method ?? 'GET').toUpperCase();
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && typeof document !== 'undefined') {
@@ -156,12 +171,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   ) {
     headers.set('Content-Type', 'application/json');
   }
+  const safeRead = method === 'GET' && path.startsWith('/api/') && !path.startsWith('/api/admin');
+  if (safeRead && !navigator.onLine) {
+    const cached = await readCached<T>(path);
+    if (cached !== undefined) return cached;
+  }
   const response = await fetch(path, { ...init, headers });
 
   if (response.status === 204) return undefined as T;
 
   const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
 
+  if (response.status === 401) await clearOfflineData();
   if (!response.ok) {
     const code = typeof payload.error === 'string' ? payload.error : 'request_failed';
     const firstIssue = Array.isArray(payload.issues) ? payload.issues[0] : null;
@@ -201,6 +222,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     );
   }
 
+  if (path === '/api/bootstrap') {
+    const user = payload.user as { email?: string } | null;
+    if (user?.email && !payload.impersonation) setOfflineAccount(user.email);
+    else await clearOfflineData();
+  }
+  if (safeRead && response.ok) await cacheRead(path, payload).catch(() => {});
   return payload as T;
 }
 
@@ -263,6 +290,10 @@ function portableTaskSummary(task: PortableTaskRecord): TaskSummary {
     priority: task.priority,
     effort: task.effort ?? null,
     dueDate: task.dueDate,
+    ...(task.dueTime === undefined ? {} : { dueTime: task.dueTime }),
+    ...(task.dueTimezone === undefined ? {} : { dueTimezone: task.dueTimezone }),
+    ...(task.durationMinutes === undefined ? {} : { durationMinutes: task.durationMinutes }),
+    ...(task.deadlineDate === undefined ? {} : { deadlineDate: task.deadlineDate }),
     completedAt: task.completedAt,
     assignee: task.assignee
       ? { name: task.assignee.name, email: task.assignee.email ?? null }
@@ -404,6 +435,11 @@ async function portableTask(key: string): Promise<TaskDetail> {
 async function portableCreateTask(
   input: TaskPatch & { title: string; projectKey: string; mutationKey?: string },
 ) {
+  if (
+    ['dueTime', 'dueTimezone', 'durationMinutes', 'deadlineDate'].some((field) => field in input)
+  ) {
+    throw new Error('This task adapter does not support planning changes.');
+  }
   if (!portableProjectReferences.has(input.projectKey)) await portableProjects();
   if (input.assigneeEmail && !portablePrincipalReferences.has(input.assigneeEmail.toLowerCase())) {
     await portableAssignees();
@@ -442,6 +478,11 @@ async function portablePatchTask(
   patch: TaskPatch,
   expected?: { version: number; revision?: string },
 ) {
+  if (
+    ['dueTime', 'dueTimezone', 'durationMinutes', 'deadlineDate'].some((field) => field in patch)
+  ) {
+    throw new Error('This task adapter does not support planning changes.');
+  }
   if (!portableTaskRevisions.has(key)) await portableTask(key);
   if (patch.projectKey && !portableProjectReferences.has(patch.projectKey))
     await portableProjects();
@@ -506,6 +547,32 @@ async function portableCreateComment(taskKey: string, body: string) {
 const usesPortableTasks = tenantProfile.tasks.apiMode === 'portable';
 
 export const api = {
+  sections: (project: string) =>
+    request<{ sections: import('./types').ProjectSection[] }>(
+      `/api/projects/${encodeURIComponent(project)}/sections`,
+    ).then((r) => r.sections),
+  saveSection: (
+    project: string,
+    key: string | null,
+    input: { name?: string; archived?: boolean },
+  ) =>
+    request(
+      `/api/projects/${encodeURIComponent(project)}/sections${key ? `/${encodeURIComponent(key)}` : ''}`,
+      { method: key ? 'PATCH' : 'POST', body: JSON.stringify(input) },
+    ),
+  reorderTask: (
+    key: string,
+    input: {
+      beforeTaskKey?: string | null;
+      afterTaskKey?: string | null;
+      sectionKey?: string | null;
+    },
+  ) =>
+    request<{ manualSortKey: string }>(`/api/tasks/${encodeURIComponent(key)}/reorder`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
   bootstrap: () => request<Bootstrap>('/api/bootstrap'),
 
   reportClientError: (input: {
@@ -581,14 +648,36 @@ export const api = {
           }),
         }).then((payload) => payload.task),
 
-  patchTask: (key: string, patch: TaskPatch, expected?: { version: number; revision?: string }) =>
-    usesPortableTasks
-      ? portablePatchTask(key, patch, expected)
+  archiveTask: (key: string, version?: number) =>
+    request<{ key: string; version: number }>(`/api/tasks/${encodeURIComponent(key)}`, {
+      method: 'DELETE',
+      ...(version ? { headers: { 'If-Match': `"${version}"` } } : {}),
+    }),
+  restoreTask: (key: string, version?: number) =>
+    request(`/api/tasks/${encodeURIComponent(key)}/restore`, {
+      method: 'POST',
+      ...(version ? { headers: { 'If-Match': `"${version}"` } } : {}),
+    }),
+  bulkTasks: (taskKeys: string[], action: TaskBulkAction, versions?: Record<string, number>) =>
+    request<{ updated: string[]; failed: Array<{ key: string; error: string }> }>(
+      '/api/tasks/bulk',
+      { method: 'POST', body: JSON.stringify({ taskKeys, action, versions }) },
+    ),
+
+  patchTask: (
+    key: string,
+    patch: TaskPatch,
+    expected?: { version: number; revision?: string } | number,
+  ) => {
+    const target = typeof expected === 'number' ? { version: expected } : expected;
+    return usesPortableTasks
+      ? portablePatchTask(key, patch, target)
       : request<{ task: TaskSummary }>(`/api/tasks/${encodeURIComponent(key)}`, {
           method: 'PATCH',
-          ...(expected ? { headers: { 'If-Match': `"${expected.version}"` } } : {}),
+          ...(target ? { headers: { 'If-Match': `"${target.version}"` } } : {}),
           body: JSON.stringify(patch),
-        }).then((payload) => payload.task),
+        }).then((payload) => payload.task);
+  },
 
   assignees: (projectKey: string) =>
     usesPortableTasks
@@ -602,7 +691,14 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectKey)}/members`,
     ).then((payload) => payload.members),
 
-  createProject: (input: { name: string; visibility: 'workspace' | 'private' }) =>
+  createProject: (input: {
+    favorite?: boolean;
+    name: string;
+    visibility: 'workspace' | 'private';
+    color?: string | null;
+    icon?: string | null;
+    parentProjectKey?: string | null;
+  }) =>
     request<{ project: Project }>('/api/projects', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -610,7 +706,14 @@ export const api = {
 
   patchProject: (
     projectKey: string,
-    input: { name: string; description: string; visibility: 'workspace' | 'private' },
+    input: {
+      name: string;
+      description: string;
+      visibility: 'workspace' | 'private';
+      color?: string | null;
+      icon?: string | null;
+      parentProjectKey?: string | null;
+    },
   ) =>
     request<{ project: Project }>(`/api/projects/${encodeURIComponent(projectKey)}`, {
       method: 'PATCH',
@@ -975,3 +1078,21 @@ export const nativeSessions = {
   revoke: (id: string) =>
     request<void>(`/api/account/native-sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };
+
+export function replayOfflineMutation(mutation: QueuedMutation) {
+  return request(mutation.path, { method: mutation.method, body: JSON.stringify(mutation.body) });
+}
+export function readProductivity() {
+  return request<import('../../../shared/productivity').Productivity>('/api/account/productivity');
+}
+export function uploadAttachment(taskKey: string, file: File) {
+  const body = new FormData();
+  body.set('file', file);
+  return request(`/api/tasks/${encodeURIComponent(taskKey)}/attachments`, { method: 'POST', body });
+}
+export function deleteAttachment(taskKey: string, key: string) {
+  return request(
+    `/api/tasks/${encodeURIComponent(taskKey)}/attachments/${encodeURIComponent(key)}`,
+    { method: 'DELETE' },
+  );
+}

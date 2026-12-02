@@ -1,4 +1,5 @@
 import { localDate } from '../../shared/local-date';
+import { recurrenceSchema } from '../../shared/recurrence';
 import type {
   JsonObject,
   JsonValue,
@@ -31,6 +32,7 @@ import type {
 } from '../core/contracts';
 import type { Env } from '../env';
 import { mcpTaskViews, type TaskView, taskViewFilter } from '../tasks/views';
+import { taskPlanningAvailable } from './task-planning-schema';
 
 export type D1TaskBackendReads = TaskReadBackend;
 
@@ -46,8 +48,8 @@ export const D1_TASK_CAPABILITIES = {
   principalKinds: ['human', 'agent'],
   effort: true,
   taskTypes: true,
-  tags: false,
-  parentTasks: false,
+  tags: true,
+  parentTasks: true,
   dependencies: false,
   sprints: false,
   projectCardinality: 'single',
@@ -58,6 +60,16 @@ export const D1_TASK_CAPABILITIES = {
 } as const satisfies TaskDomainCapabilities;
 
 export type D1TaskRow = {
+  parent_key?: string | null;
+  parent_seq?: number | null;
+  parent_title?: string | null;
+  section_key?: string | null;
+  section_name?: string | null;
+  manual_sort_key?: string | null;
+  subtask_count?: number;
+  completed_subtask_count?: number;
+  labels_json?: string;
+  attachment_count?: number;
   id: number;
   task_key: string;
   seq: number;
@@ -67,6 +79,12 @@ export type D1TaskRow = {
   priority: string | null;
   effort: string | null;
   due_date: string | null;
+  due_time?: string | null;
+  due_timezone?: string | null;
+  duration_minutes?: number | null;
+  deadline_date?: string | null;
+  recurrence_json: string | null;
+  recurrence_count: number;
   completed_at: string | null;
   archived_at?: string | null;
   source_system?: string | null;
@@ -98,6 +116,10 @@ export type D1TaskRow = {
 };
 
 type D1ProjectRow = {
+  color: string | null;
+  icon: string | null;
+  parent_project_key: string | null;
+  is_favorite: number;
   project_key: string;
   name: string;
   description: string;
@@ -209,8 +231,17 @@ const D1_EFFECTIVE_ASSIGNEE_PRESENT = `(
 )`;
 
 export const D1_TASK_COLUMNS = `
+  (SELECT task_key FROM tasks WHERE id = t.parent_task_id) AS parent_key,
+  (SELECT seq FROM tasks WHERE id = t.parent_task_id) AS parent_seq,
+  (SELECT title FROM tasks WHERE id = t.parent_task_id) AS parent_title,
+  (SELECT section_key FROM project_sections WHERE id = t.section_id AND archived_at IS NULL) AS section_key,
+  (SELECT name FROM project_sections WHERE id = t.section_id AND archived_at IS NULL) AS section_name,
+  t.manual_sort_key,
+  (SELECT COUNT(*) FROM tasks WHERE parent_task_id = t.id AND archived_at IS NULL) AS subtask_count,
+  (SELECT COUNT(*) FROM tasks WHERE parent_task_id = t.id AND archived_at IS NULL AND status = 'done') AS completed_subtask_count,
+  (SELECT json_group_array(json_object('id',l.id,'name',l.name,'color',l.color,'owner',l.owner_user_id)) FROM task_labels tl JOIN labels l ON l.id=tl.label_id WHERE tl.task_id=t.id AND l.workspace_id=t.workspace_id) AS labels_json,
   t.id, t.task_key, t.seq, t.title, t.description, t.status, t.priority, t.effort,
-  t.due_date, t.completed_at, t.archived_at, t.source_system, t.source_id,
+  t.due_date, t.recurrence_json, t.recurrence_count, t.completed_at, t.archived_at, t.source_system, t.source_id,
   t.source_url, t.source_created_at, t.source_updated_at, t.version,
   t.source_metadata_json, t.created_at, t.updated_at,
   t.assignee_user_id,
@@ -226,6 +257,23 @@ export const D1_TASK_COLUMNS = `
   creator.email AS creator_email,
   creator.photo_url AS creator_photo_url,
   creator.principal_type AS creator_principal_type`;
+
+/** Do not cache absence: a long-lived Worker must observe the subsequent migration. */
+export async function taskAttachmentsAvailable(db: Env['DB']): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'task_attachments'")
+    .first<{ ok: number }>();
+  return Boolean(row?.ok);
+}
+
+/** Legacy reads do not reference columns or tables that have not been added yet. */
+export function d1TaskColumns(planning: boolean, attachments = false) {
+  return `${D1_TASK_COLUMNS}${planning ? ', t.due_time, t.due_timezone, t.duration_minutes, t.deadline_date' : ''}${
+    attachments
+      ? ', (SELECT count(*) FROM task_attachments a WHERE a.task_id=t.id AND a.deleted_at IS NULL) AS attachment_count'
+      : ''
+  }`;
+}
 
 /** Kept byte-for-byte equivalent to the authorization clause used by the legacy handlers. */
 export const D1_PROJECT_ACCESS = `EXISTS (
@@ -302,10 +350,18 @@ export function publicD1Comment(row: D1CommentRow, currentUserId: number) {
   };
 }
 
-export function publicD1Task(row: D1TaskRow, includeContent = false) {
+export function publicD1Task(row: D1TaskRow, includeContent = false, userId?: number) {
   const metadata = parseD1Json(row.source_metadata_json);
   const content = includeContent ? parseD1Json(row.source_content_json) : undefined;
   return {
+    parent: row.parent_key
+      ? { key: row.parent_key, reference: `T-${row.parent_seq}`, title: row.parent_title ?? '' }
+      : null,
+    section: row.section_key ? { key: row.section_key, name: row.section_name ?? '' } : null,
+    subtaskCount: row.subtask_count ?? 0,
+    completedSubtaskCount: row.completed_subtask_count ?? 0,
+    manualSortKey: row.manual_sort_key ?? null,
+    labels: visibleLabels(row, userId),
     key: row.task_key,
     reference: `T-${row.seq}`,
     seq: row.seq,
@@ -315,6 +371,18 @@ export function publicD1Task(row: D1TaskRow, includeContent = false) {
     priority: row.priority,
     effort: row.effort,
     dueDate: row.due_date,
+    ...(row.due_time === undefined
+      ? {}
+      : {
+          dueTime: row.due_time,
+          dueTimezone: row.due_timezone ?? null,
+          durationMinutes: row.duration_minutes ?? null,
+          deadlineDate: row.deadline_date ?? null,
+        }),
+    recurrence: row.recurrence_json
+      ? recurrenceSchema.parse(JSON.parse(row.recurrence_json))
+      : null,
+    recurrenceCount: row.recurrence_count ?? 0,
     completedAt: row.completed_at,
     assignee: row.assignee_name ? { name: row.assignee_name, email: row.assignee_email } : null,
     creator: {
@@ -323,7 +391,8 @@ export function publicD1Task(row: D1TaskRow, includeContent = false) {
       photoUrl: row.creator_photo_url,
     },
     taskTypes: Array.isArray(metadata.taskTypes) ? metadata.taskTypes : [],
-    attachments: Array.isArray(metadata.attachments) ? metadata.attachments : [],
+    attachments: [],
+    attachmentCount: row.attachment_count ?? 0,
     project: {
       key: row.project_key,
       name: row.project_name,
@@ -360,7 +429,7 @@ function principal(input: {
   };
 }
 
-function taskRecord(row: D1TaskRow): TaskRecord {
+function taskRecord(row: D1TaskRow, userId?: number): TaskRecord {
   const metadata = parseD1Json(row.source_metadata_json) as JsonObject;
   const taskTypes = Array.isArray(metadata.taskTypes)
     ? metadata.taskTypes.filter((value): value is string => typeof value === 'string')
@@ -375,6 +444,14 @@ function taskRecord(row: D1TaskRow): TaskRecord {
       }
     : undefined;
   return {
+    parent: row.parent_key
+      ? {
+          native: row.parent_key,
+          display: `T-${row.parent_seq}`,
+          aliases: [String(row.parent_seq)],
+        }
+      : null,
+    tags: visibleLabels(row, userId).map((l) => l.name),
     reference: taskReference(row),
     revision: String(row.version),
     title: row.title,
@@ -394,6 +471,14 @@ function taskRecord(row: D1TaskRow): TaskRecord {
       kind: row.creator_principal_type,
     }),
     dueDate: row.due_date,
+    ...(row.due_time === undefined
+      ? {}
+      : {
+          dueTime: row.due_time,
+          dueTimezone: row.due_timezone ?? null,
+          durationMinutes: row.duration_minutes ?? null,
+          deadlineDate: row.deadline_date ?? null,
+        }),
     completedAt: row.completed_at,
     archivedAt: row.archived_at ?? null,
     createdAt: row.created_at,
@@ -454,6 +539,11 @@ function projectView(row: D1ProjectRow): TaskProjectView {
 
 function publicProject(row: D1ProjectRow) {
   return {
+    color: row.color,
+    icon: row.icon,
+    parentProjectKey: row.parent_project_key,
+    isFavorite: Boolean(row.is_favorite),
+
     key: row.project_key,
     name: row.name,
     description: row.description,
@@ -623,7 +713,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     const visibleRows = rows.slice(0, limit);
     const lastVisibleSequence = visibleRows.at(-1)?.seq;
     return {
-      tasks: visibleRows.map(taskRecord),
+      tasks: visibleRows.map((row) => taskRecord(row, userId)),
       nextCursor:
         hasMore && lastVisibleSequence !== undefined ? encodeTaskCursor(lastVisibleSequence) : null,
     };
@@ -635,12 +725,24 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     // Keep the original per-view ordering and cap. Tool-level filters and the final
     // limit run after the ordered union, so a single globally sorted LIMIT differs.
     if (query.view === 'mcp-union') {
+      const [planning, attachments] = await Promise.all([
+        taskPlanningAvailable(this.db),
+        taskAttachmentsAvailable(this.db),
+      ]);
       const statements = mcpTaskViews.flatMap((view) => {
-        const statement = this.taskRowsStatement({ ...query, view, limit: 500 }, userId);
+        const statement = this.taskRowsStatement(
+          { ...query, view, limit: 500 },
+          userId,
+          undefined,
+          planning,
+          attachments,
+        );
         return statement ? [statement] : [];
       });
       const batches = await this.db.batch<D1TaskRow>(statements);
-      return batches.flatMap(({ results }) => results.map((row) => publicD1Task(row)));
+      return batches.flatMap(({ results }) =>
+        results.map((row) => publicD1Task(row, false, userId)),
+      );
     }
     let today: string | undefined;
     if (query.view === 'today' || query.view === 'upcoming') {
@@ -648,7 +750,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       today = localDate(new Date(), preference.timezone);
     }
     const rows = await this.taskRows({ ...query, today, view: query.view, limit: 500 }, userId);
-    return rows.map((row) => publicD1Task(row));
+    return rows.map((row) => publicD1Task(row, false, userId));
   }
 
   async getTask(
@@ -661,7 +763,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     const detail = await this.taskDetail(reference, userId, options);
     if (!detail) return null;
     return {
-      task: taskRecord(detail.task),
+      task: taskRecord(detail.task, userId),
       access: { canEdit: detail.canEdit, canComment: detail.canComment },
       ...(detail.comments
         ? {
@@ -683,9 +785,32 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       historyLimit: 100,
     });
     if (!detail) return null;
+    const attachmentsAvailable = await taskAttachmentsAvailable(this.db);
     return {
       task: {
-        ...publicD1Task(detail.task, true),
+        ...publicD1Task(detail.task, true, userId),
+        subtasks: (
+          await this.db
+            .prepare(`SELECT ${d1TaskColumns(false, attachmentsAvailable)}
+          FROM tasks t JOIN projects p ON p.id = t.project_id
+          JOIN workspaces w ON w.id = p.workspace_id
+          LEFT JOIN users u ON u.id = t.assignee_user_id
+          JOIN users creator ON creator.id = t.created_by_user_id
+          WHERE t.parent_task_id = ? AND t.archived_at IS NULL
+          ORDER BY t.manual_sort_key IS NULL, t.manual_sort_key, t.sort_key`)
+            .bind(detail.task.id)
+            .all<D1TaskRow>()
+        ).results.map((row) => publicD1Task(row, false, userId)),
+        attachments: attachmentsAvailable
+          ? (
+              await this.db
+                .prepare(`SELECT attachment_key AS key, original_filename AS filename,
+          content_type AS contentType, size_bytes AS sizeBytes, checksum_sha256 AS checksumSha256,
+          created_at AS createdAt FROM task_attachments WHERE task_id=? AND deleted_at IS NULL ORDER BY id`)
+                .bind(detail.task.id)
+                .all()
+            ).results
+          : [],
         canEdit: detail.canEdit,
         canComment: detail.canComment,
         comments: (detail.comments ?? []).map((row) => publicD1Comment(row, userId)),
@@ -778,11 +903,21 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
   }
 
   private async taskRows(query: D1TaskRowQuery, userId: number, page?: D1TaskRowPage) {
-    const statement = this.taskRowsStatement(query, userId, page);
+    const [planning, attachments] = await Promise.all([
+      taskPlanningAvailable(this.db),
+      taskAttachmentsAvailable(this.db),
+    ]);
+    const statement = this.taskRowsStatement(query, userId, page, planning, attachments);
     return statement ? (await statement.all<D1TaskRow>()).results : [];
   }
 
-  private taskRowsStatement(query: D1TaskRowQuery, userId: number, page?: D1TaskRowPage) {
+  private taskRowsStatement(
+    query: D1TaskRowQuery,
+    userId: number,
+    page: D1TaskRowPage | undefined,
+    planning: boolean,
+    attachments: boolean,
+  ) {
     const clauses = [D1_PROJECT_ACCESS];
     const values: unknown[] = [userId];
     if (!query.includeArchived) {
@@ -859,8 +994,19 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
         values.push(tenantProfile.agent.email);
       }
     }
-    if (query.parent !== undefined && query.parent !== null) return null;
-    if (query.tags?.length) return null;
+    if (query.parent === null) clauses.push('t.parent_task_id IS NULL');
+    else if (query.parent !== undefined) {
+      clauses.push('t.parent_task_id = (SELECT id FROM tasks WHERE task_key = ?)');
+      values.push(query.parent);
+    }
+    if (query.tags?.length) {
+      for (const tag of query.tags) {
+        clauses.push(
+          `EXISTS(SELECT 1 FROM task_labels tl JOIN labels l ON l.id=tl.label_id WHERE tl.task_id=t.id AND (l.owner_user_id IS NULL OR l.owner_user_id=?) AND (l.name=? COLLATE NOCASE OR l.slug=? COLLATE NOCASE))`,
+        );
+        values.push(userId, tag, tag);
+      }
+    }
     if (query.dueBefore) {
       clauses.push('t.due_date <= ?');
       values.push(query.dueBefore);
@@ -878,10 +1024,13 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       values.push(page.afterSequence);
     }
 
+    const timeOrder = planning
+      ? `CASE WHEN t.due_time IS NULL THEN 0 ELSE 1 END, t.due_time ASC, COALESCE(t.due_timezone, ''), CASE WHEN t.due_time IS NOT NULL THEN t.seq END DESC,`
+      : '';
     const orderBy: Record<string, string> = {
-      due_asc: 'CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date ASC, t.created_at DESC',
-      due_desc:
-        'CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date DESC, t.created_at DESC',
+      manual: 't.manual_sort_key IS NULL, t.manual_sort_key, t.sort_key',
+      due_asc: `CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date ASC, ${timeOrder} t.created_at DESC, t.seq DESC`,
+      due_desc: `CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date DESC, ${timeOrder} t.created_at DESC, t.seq DESC`,
       created_desc: 't.created_at DESC, t.seq DESC',
       created_asc: 't.created_at ASC, t.seq ASC',
       owner_asc:
@@ -896,18 +1045,18 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     const defaultOrder = `CASE t.status WHEN 'backlog' THEN 0 WHEN 'not_started' THEN 1
            WHEN 'in_progress' THEN 2 WHEN 'blocked' THEN 3 ELSE 4 END,
          CASE t.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 3 END,
-         CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date, t.updated_at DESC`;
+         CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date, ${timeOrder} t.updated_at DESC`;
     const limit = page?.limit ?? Math.max(1, Math.min(Math.trunc(query.limit ?? 500), 500));
     const queryLimit = page?.lookahead ? limit + 1 : limit;
     const calendar = query.view === 'today' || query.view === 'upcoming';
     const rowOrder = page
       ? 't.seq DESC'
       : calendar
-        ? 't.due_date ASC, t.seq ASC, t.task_key ASC'
+        ? `t.due_date ASC, ${timeOrder} t.seq ASC, t.task_key ASC`
         : (selectedOrder ?? defaultOrder);
     return this.db
       .prepare(
-        `SELECT ${D1_TASK_COLUMNS}
+        `SELECT ${d1TaskColumns(planning, attachments)}
            FROM tasks t
            JOIN projects p ON p.id = t.project_id
            JOIN workspaces w ON w.id = p.workspace_id
@@ -925,9 +1074,13 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     userId: number,
     options: D1TaskDetailOptions,
   ): Promise<D1TaskDetailRows | null> {
+    const [planning, attachments] = await Promise.all([
+      taskPlanningAvailable(this.db),
+      taskAttachmentsAvailable(this.db),
+    ]);
     const task = await this.db
       .prepare(
-        `SELECT ${D1_TASK_COLUMNS}, t.source_content_json
+        `SELECT ${d1TaskColumns(planning, attachments)}, t.source_content_json
          FROM tasks t
          JOIN projects p ON p.id = t.project_id
          JOIN workspaces w ON w.id = p.workspace_id
@@ -1010,7 +1163,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     return (
       await this.db
         .prepare(
-          `SELECT p.project_key, p.name, p.description, p.visibility, p.project_type,
+          `SELECT p.color,p.icon,(SELECT parent.project_key FROM projects parent WHERE parent.id=p.parent_project_id) AS parent_project_key, EXISTS(SELECT 1 FROM user_project_favorites f WHERE f.project_id=p.id AND f.user_id=wm.user_id) AS is_favorite, p.project_key, p.name, p.description, p.visibility, p.project_type,
              p.personal_owner_user_id,
              w.workspace_key, w.name AS workspace_name,
              wm.role AS workspace_role, pm.role AS member_role,
@@ -1133,4 +1286,19 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
         .all<D1ProjectAssigneeRow>()
     ).results;
   }
+}
+
+function visibleLabels(
+  row: D1TaskRow,
+  user?: number,
+): Array<{ id: number; name: string; color: string | null }> {
+  const labels = JSON.parse(row.labels_json ?? '[]') as Array<{
+    id: number;
+    name: string;
+    color: string | null;
+    owner: number | null;
+  }>;
+  return labels
+    .filter((l) => l.owner === null || l.owner === user)
+    .map(({ id, name, color }) => ({ id, name, color }));
 }

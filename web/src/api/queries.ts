@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { enqueueMutation } from '../offline/queue';
 import { rescheduleTasks } from '../tasks/reschedule';
+import { notify } from '../ui/Toast';
 import { api } from './client';
 import type {
   AccountPreferences,
@@ -156,14 +158,27 @@ export function usePatchTask() {
   const client = useQueryClient();
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: ({
       key,
       patch,
+      expected,
     }: {
       key: string;
       patch: TaskPatch;
       optimistic?: Partial<TaskSummary>;
-    }) => api.patchTask(key, patch),
+      expected?: { version: number; revision?: string };
+    }) =>
+      navigator.onLine !== false
+        ? expected
+          ? api.patchTask(key, patch, expected)
+          : api.patchTask(key, patch)
+        : enqueueMutation({
+            kind: 'patchTask',
+            path: `/api/tasks/${encodeURIComponent(key)}`,
+            method: 'PATCH',
+            body: patch,
+          }).then(() => undefined),
 
     onMutate: async ({ key, patch, optimistic }) => {
       await client.cancelQueries({ queryKey: ['tasks'] });
@@ -193,6 +208,25 @@ export function usePatchTask() {
       return { previousLists, previousDetail, key };
     },
 
+    onSuccess: (saved, { key, patch, expected }, context) => {
+      // Guarded editors need the acknowledged version before starting a fresh draft.
+      // Existing unguarded inline controls keep their current invalidation behavior.
+      if (expected && saved)
+        client.setQueryData<TaskDetail>(keys.task(key), (task) =>
+          task ? { ...task, ...saved } : task,
+        );
+      const previous =
+        context?.previousDetail ??
+        context?.previousLists.flatMap(([, tasks]) => tasks ?? []).find((task) => task.key === key);
+      if (saved && patch.status === 'done' && previous && previous.status !== 'done') {
+        notify('Task completed', async () => {
+          await api.patchTask(key, { status: previous.status }, saved.version);
+          await client.invalidateQueries({ queryKey: ['tasks'] });
+          await client.invalidateQueries({ queryKey: keys.task(key) });
+        });
+      }
+    },
+
     onError: (_error, _variables, context) => {
       if (!context) return;
       for (const [queryKey, data] of context.previousLists) client.setQueryData(queryKey, data);
@@ -210,7 +244,16 @@ export function usePatchTask() {
 export function useCreateTask() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: api.createTask,
+    networkMode: 'always',
+    mutationFn: (input: Parameters<typeof api.createTask>[0]) =>
+      navigator.onLine !== false
+        ? api.createTask(input)
+        : enqueueMutation({
+            kind: 'createTask',
+            path: '/api/tasks',
+            method: 'POST',
+            body: input,
+          }).then(() => undefined),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['tasks'] });
     },
@@ -220,7 +263,16 @@ export function useCreateTask() {
 export function useCreateComment(taskKey: string) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (body: string) => api.createComment(taskKey, body),
+    networkMode: 'always',
+    mutationFn: (body: string) =>
+      navigator.onLine !== false
+        ? api.createComment(taskKey, body)
+        : enqueueMutation({
+            kind: 'createComment',
+            path: `/api/tasks/${encodeURIComponent(taskKey)}/comments`,
+            method: 'POST',
+            body: { body },
+          }).then(() => undefined),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: keys.task(taskKey) });
     },
@@ -251,6 +303,9 @@ export function usePatchProject(projectKey: string | undefined) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (input: {
+      color?: string | null;
+      icon?: string | null;
+      parentProjectKey?: string | null;
       name: string;
       description: string;
       visibility: 'workspace' | 'private';
@@ -709,6 +764,22 @@ export function useRescheduleTasks() {
         predicate: (query) =>
           query.queryKey[0] === 'tasks' ||
           (query.queryKey[0] === 'task' && changed.has(String(query.queryKey[1]))),
+      });
+    },
+  });
+}
+
+export function useArchiveTask() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ key, version }: { key: string; version: number }) =>
+      api.archiveTask(key, version),
+    onSuccess: ({ version }, { key }) => {
+      void client.invalidateQueries({ queryKey: ['tasks'] });
+      notify('Task archived', async () => {
+        await api.restoreTask(key, version);
+        await client.invalidateQueries({ queryKey: ['tasks'] });
+        await client.invalidateQueries({ queryKey: keys.task(key) });
       });
     },
   });

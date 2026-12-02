@@ -3,6 +3,9 @@ import { type TaskGrouping, taskGroups } from './tasks/grouping';
 import { type TaskSort, taskSorts } from './tasks/sorting';
 
 export type TasksSearch = {
+  label?: string | undefined;
+  filter?: string | undefined;
+  viewMode?: 'calendar' | undefined;
   project?: string | undefined;
   view: TaskView;
   q?: string | undefined;
@@ -57,6 +60,9 @@ export function validateSearch(search: Record<string, unknown>): TasksSearch {
     ...(taskGroups.includes(search.group as TaskGrouping) && search.group !== 'none'
       ? { group: search.group as TaskGrouping }
       : {}),
+    ...(text(search.label) ? { label: text(search.label) } : {}),
+    ...(text(search.filter) ? { filter: text(search.filter) } : {}),
+    ...(search.viewMode === 'calendar' ? { viewMode: 'calendar' as const } : {}),
     ...(project ? { project } : {}),
     ...(q ? { q } : {}),
     ...(task ? { task } : {}),

@@ -49,6 +49,64 @@ export function describeSqlContract(label: string, open: () => Promise<SqlBacken
         .run();
     }
 
+    it('enforces hierarchy and section invariants and retains tasks when archiving sections', async () => {
+      const user = await insertUser();
+      const target = await project();
+      const parent = unique('parent');
+      const child = unique('child');
+      await insertTask('Parent', user.id, parent);
+      await insertTask('Child', user.id, child);
+      const parentId = (
+        await db
+          .prepare('SELECT id FROM tasks WHERE task_key=?')
+          .bind(parent)
+          .first<{ id: number }>()
+      )?.id;
+      await db
+        .prepare('UPDATE tasks SET parent_task_id=? WHERE task_key=?')
+        .bind(parentId, child)
+        .run();
+      await expect(
+        db
+          .prepare(
+            'UPDATE tasks SET parent_task_id=(SELECT id FROM tasks WHERE task_key=?) WHERE task_key=?',
+          )
+          .bind(child, parent)
+          .run(),
+      ).rejects.toThrow('invalid_parent');
+      const section = unique('section');
+      await db
+        .prepare(
+          'INSERT INTO project_sections(project_id,section_key,name,sort_key) VALUES(?,?,?,?)',
+        )
+        .bind(target.id, section, 'Section', 'a0')
+        .run();
+      await db
+        .prepare(
+          'UPDATE tasks SET section_id=(SELECT id FROM project_sections WHERE section_key=?) WHERE task_key=?',
+        )
+        .bind(section, child)
+        .run();
+      await db
+        .prepare("UPDATE project_sections SET archived_at='2026-12-01' WHERE section_key=?")
+        .bind(section)
+        .run();
+      expect(
+        await db
+          .prepare('SELECT parent_task_id,section_id FROM tasks WHERE task_key=?')
+          .bind(child)
+          .first(),
+      ).toEqual({ parent_task_id: parentId, section_id: null });
+      await expect(
+        db
+          .prepare(
+            'UPDATE tasks SET section_id=(SELECT id FROM project_sections WHERE section_key=?) WHERE task_key=?',
+          )
+          .bind(section, child)
+          .run(),
+      ).rejects.toThrow('invalid_section');
+    });
+
     it('applies every migration from an empty store', async () => {
       const tables = await db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")

@@ -1,5 +1,9 @@
+import { Paperclip, Repeat2 } from 'lucide-react';
+import { useState } from 'react';
+import { customizationColor } from '../../../shared/project-customization';
+import { formatRecurrenceSummary } from '../../../shared/recurrence';
 import { tenantProfile } from '../../../shared/tenant-profile';
-import { usePatchTask } from '../api/queries';
+import { usePatchTask, useTask } from '../api/queries';
 import type { TaskPriority, TaskStatus, TaskSummary } from '../api/types';
 import { priorityLabels, statusLabels, statusOrder } from '../api/types';
 import {
@@ -38,6 +42,8 @@ const priorityOptions: { value: TaskPriority | ''; label: string; icon: React.Re
  */
 export function TaskRow({
   canEdit,
+  selected = false,
+  onSelect,
   hideProject = false,
   isFocused,
   isOpen,
@@ -45,6 +51,8 @@ export function TaskRow({
   task,
 }: {
   canEdit: boolean;
+  selected?: boolean;
+  onSelect?: (shift: boolean) => void;
   hideProject?: boolean;
   isFocused: boolean;
   isOpen: boolean;
@@ -53,17 +61,20 @@ export function TaskRow({
 }) {
   const patch = usePatchTask();
   const { now, timezone } = useTaskCalendar();
+  const [expanded, setExpanded] = useState(false);
   const tone = dueTone(task.dueDate, task.status, now, timezone);
   const statusHelp = taskStatusHelp[task.status];
-  const dueLabel = task.dueDate ? `Due ${formatDueLong(task.dueDate)}` : 'No due date';
-  const dueDescription =
-    tone === 'overdue'
-      ? 'This task is overdue.'
-      : tone === 'today'
-        ? 'Due today.'
-        : tone === 'tomorrow'
-          ? 'Due tomorrow.'
-          : 'Task deadline';
+  const dueLabel = task.dueDate ? `Scheduled ${formatDueLong(task.dueDate)}` : 'No scheduled date';
+  const scheduledTime = task.dueTime ? `${task.dueTime} (${task.dueTimezone})` : '';
+  const dueDescription = [
+    scheduledTime,
+    task.deadlineDate
+      ? `Deadline: ${task.deadlineDate} (planning only; no reminder)`
+      : 'No separate deadline',
+    'Date labels and task views follow the scheduled date.',
+  ]
+    .filter(Boolean)
+    .join('. ');
   const priorityLabel = task.priority ? `${priorityLabels[task.priority]} priority` : 'No priority';
   const priorityDescription = task.priority
     ? task.priority === 'critical'
@@ -77,6 +88,7 @@ export function TaskRow({
 
   const className = [
     'task-row',
+    selected ? 'is-selected' : '',
     hideProject ? 'is-project-hidden' : '',
     isOpen ? 'is-open' : '',
     isFocused ? 'is-focused' : '',
@@ -101,93 +113,185 @@ export function TaskRow({
     .join(' ');
 
   return (
-    <div className={className} data-task-key={task.key}>
-      <span
-        className="task-row-status status-hint hover-hint"
-        data-hint-description={statusHelp.description}
-        data-hint-label={statusHelp.label}
-        data-status-description={statusHelp.description}
-        data-status-label={statusHelp.label}
-      >
-        {canEdit ? (
-          <PropertyMenu<TaskStatus>
-            ariaLabel={`Status for ${task.title}: ${statusHelp.label}. ${statusHelp.description}`}
-            onSelect={(status) => patch.mutate({ key: task.key, patch: { status } })}
-            options={statusOptions}
-            trigger={<StatusGlyph status={task.status} />}
-            value={task.status}
+    <>
+      <div className={className} data-task-key={task.key}>
+        {canEdit && onSelect ? (
+          <input
+            className="task-row-select"
+            type="checkbox"
+            aria-label={`Select ${task.title}`}
+            checked={selected}
+            onChange={() => {}}
+            onClick={(event) => onSelect(event.shiftKey)}
           />
-        ) : (
-          <span
-            aria-label={`Status for ${task.title}: ${statusHelp.label}. ${statusHelp.description}`}
-            role="img"
-          >
-            <StatusGlyph status={task.status} />
-          </span>
-        )}
-      </span>
-
-      <button className="task-row-open" onClick={() => onOpen(task.key)} type="button">
-        <span className="task-row-title">{task.title}</span>
-        {task.taskTypes.length ? (
-          <span className="task-row-meta">{task.taskTypes.join(' · ')}</span>
         ) : null}
-      </button>
-
-      {!hideProject ? (
         <span
-          className="task-row-project hover-hint hint-align-end"
-          data-hint-description={`Project in ${task.project.workspace.name}`}
-          data-hint-label={task.project.name}
+          className="task-row-status status-hint hover-hint"
+          data-hint-description={statusHelp.description}
+          data-hint-label={statusHelp.label}
+          data-status-description={statusHelp.description}
+          data-status-label={statusHelp.label}
         >
-          {task.project.name}
+          {canEdit ? (
+            <PropertyMenu<TaskStatus>
+              ariaLabel={`Status for ${task.title}: ${statusHelp.label}. ${statusHelp.description}`}
+              onSelect={(status) => patch.mutate({ key: task.key, patch: { status } })}
+              options={statusOptions}
+              trigger={<StatusGlyph status={task.status} />}
+              value={task.status}
+            />
+          ) : (
+            <span
+              aria-label={`Status for ${task.title}: ${statusHelp.label}. ${statusHelp.description}`}
+              role="img"
+            >
+              <StatusGlyph status={task.status} />
+            </span>
+          )}
         </span>
-      ) : null}
 
-      <span className="task-row-assignee">
-        <Avatar email={task.assignee?.email} name={task.assignee?.name ?? null} />
-      </span>
+        <div className="task-row-heading">
+          <button className="task-row-open" onClick={() => onOpen(task.key)} type="button">
+            <span className="task-row-title">{task.title}</span>
+            {(task.attachmentCount ?? 0) > 0 && (
+              <span title={`${task.attachmentCount} attachments`}>
+                <Paperclip aria-hidden="true" size={13} /> {task.attachmentCount}
+              </span>
+            )}
+            {task.labels?.map((label) => (
+              <span
+                className="label-chip"
+                style={{ color: customizationColor(label.color) }}
+                key={label.id}
+              >
+                {label.name}
+              </span>
+            ))}
+            {task.taskTypes.length ? (
+              <span className="task-row-meta">{task.taskTypes.join(' · ')}</span>
+            ) : null}
+          </button>
 
-      <span
-        className={dueClassName}
-        data-hint-description={dueDescription}
-        data-hint-label={dueLabel}
-      >
-        {canEdit ? (
-          <DuePicker
-            align="end"
-            ariaLabel={`Due date for ${task.title}`}
-            disabled={patch.isPending}
-            emptyLabel="Add date"
-            onSelect={(dueDate) => patch.mutate({ key: task.key, patch: { dueDate } })}
-            value={task.dueDate}
-          />
-        ) : task.dueDate ? (
-          formatDue(task.dueDate, now, timezone)
-        ) : null}
-      </span>
+          {(task.subtaskCount ?? 0) > 0 ? (
+            <button
+              className="subtask-pill"
+              type="button"
+              aria-label={`Sub-tasks for ${task.title}`}
+              aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? '▾' : '▸'} {task.completedSubtaskCount ?? 0}/{task.subtaskCount}
+            </button>
+          ) : null}
+        </div>
 
-      <span
-        className="task-row-priority hover-hint hint-align-end"
-        data-hint-description={priorityDescription}
-        data-hint-label={priorityLabel}
-      >
-        {canEdit ? (
-          <PropertyMenu<TaskPriority | ''>
-            ariaLabel={`Priority for ${task.title}: ${priorityLabel}. ${priorityDescription}`}
-            onSelect={(value) =>
-              patch.mutate({ key: task.key, patch: { priority: value === '' ? null : value } })
-            }
-            options={priorityOptions}
-            trigger={<PriorityDot priority={task.priority} />}
-            value={task.priority ?? ''}
-          />
-        ) : (
-          <span aria-label={`${priorityLabel}. ${priorityDescription}`} role="img">
-            <PriorityDot priority={task.priority} />
+        {!hideProject ? (
+          <span
+            className="task-row-project hover-hint hint-align-end"
+            data-hint-description={`Project in ${task.project.workspace.name}`}
+            data-hint-label={task.project.name}
+          >
+            {task.project.name}
           </span>
-        )}
-      </span>
+        ) : null}
+
+        <span className="task-row-assignee">
+          <Avatar email={task.assignee?.email} name={task.assignee?.name ?? null} />
+        </span>
+
+        <span
+          className={dueClassName}
+          data-hint-description={dueDescription}
+          data-hint-label={dueLabel}
+        >
+          {canEdit ? (
+            <DuePicker
+              align="end"
+              ariaLabel={`Scheduled date for ${task.title}`}
+              disabled={patch.isPending}
+              emptyLabel="Add date"
+              onSelect={(dueDate) => patch.mutate({ key: task.key, patch: { dueDate } })}
+              recurrence={task.recurrence ?? null}
+              onRecurrenceChange={(recurrence) =>
+                patch.mutate({ key: task.key, patch: { recurrence } })
+              }
+              value={task.dueDate}
+            />
+          ) : task.dueDate ? (
+            formatDue(task.dueDate, now, timezone)
+          ) : null}
+          {task.dueTime ? (
+            <span className="task-row-time" title={scheduledTime}>
+              {task.dueTime}
+            </span>
+          ) : null}
+          {task.recurrence ? (
+            <span
+              role="img"
+              title={formatRecurrenceSummary(task.recurrence)}
+              aria-label={formatRecurrenceSummary(task.recurrence)}
+            >
+              <Repeat2 aria-hidden="true" size={14} />
+            </span>
+          ) : null}
+        </span>
+
+        <span
+          className="task-row-priority hover-hint hint-align-end"
+          data-hint-description={priorityDescription}
+          data-hint-label={priorityLabel}
+        >
+          {canEdit ? (
+            <PropertyMenu<TaskPriority | ''>
+              ariaLabel={`Priority for ${task.title}: ${priorityLabel}. ${priorityDescription}`}
+              onSelect={(value) =>
+                patch.mutate({ key: task.key, patch: { priority: value === '' ? null : value } })
+              }
+              options={priorityOptions}
+              trigger={<PriorityDot priority={task.priority} />}
+              value={task.priority ?? ''}
+            />
+          ) : (
+            <span aria-label={`${priorityLabel}. ${priorityDescription}`} role="img">
+              <PriorityDot priority={task.priority} />
+            </span>
+          )}
+        </span>
+      </div>
+      {expanded ? <ExpandedSubtasks taskKey={task.key} canEdit={canEdit} onOpen={onOpen} /> : null}
+    </>
+  );
+}
+
+function ExpandedSubtasks({
+  taskKey,
+  canEdit,
+  onOpen,
+}: {
+  taskKey: string;
+  canEdit: boolean;
+  onOpen: (key: string) => void;
+}) {
+  const children = useTask(taskKey);
+  return (
+    <div className="nested-tasks">
+      {children.isLoading ? (
+        <span>Loading sub-tasks…</span>
+      ) : children.isError ? (
+        <span role="alert">Could not load sub-tasks.</span>
+      ) : (
+        children.data?.subtasks?.map((child) => (
+          <TaskRow
+            key={child.key}
+            task={child}
+            canEdit={canEdit}
+            hideProject
+            isFocused={false}
+            isOpen={false}
+            onOpen={onOpen}
+          />
+        ))
+      )}
     </div>
   );
 }

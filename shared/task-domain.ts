@@ -154,6 +154,10 @@ export type TaskRecord = {
   readonly assignee: TaskPrincipal | null;
   readonly createdBy: TaskPrincipal | null;
   readonly dueDate: IsoDate | null;
+  readonly dueTime?: string | null;
+  readonly dueTimezone?: string | null;
+  readonly durationMinutes?: number | null;
+  readonly deadlineDate?: IsoDate | null;
   readonly completedAt: IsoTimestamp | null;
   readonly archivedAt: IsoTimestamp | null;
   readonly createdAt: IsoTimestamp;

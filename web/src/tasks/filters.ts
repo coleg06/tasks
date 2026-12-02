@@ -5,6 +5,7 @@ import type { TaskPriority, TaskStatus, TaskSummary } from '../api/types';
 export const AGENT_TASK_EMAIL = tenantProfile.agent.email.toLowerCase();
 
 export type TaskFilterState = {
+  label?: string | undefined;
   status?: string | undefined;
   assignee?: string | undefined;
   priority?: string | undefined;
@@ -58,6 +59,11 @@ export function filterTasks(
   const assignees = parseList(filters.assignee);
 
   return tasks.filter((task) => {
+    if (
+      filters.label &&
+      !parseList(filters.label).some((id) => task.labels?.some((l) => String(l.id) === id))
+    )
+      return false;
     if (hideAgentTasks && task.assignee?.email?.toLowerCase() === AGENT_TASK_EMAIL) return false;
     if (statuses.length && !statuses.includes(task.status)) return false;
     if (priorities.length && !(task.priority && priorities.includes(task.priority))) return false;
@@ -79,6 +85,7 @@ export function filterTasks(
 
 export function activeFilterCount(filters: TaskFilterState): number {
   return (
+    parseList(filters.label).length +
     parseList(filters.status).length +
     parseList(filters.priority).length +
     parseList(filters.assignee).length +

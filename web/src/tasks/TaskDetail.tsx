@@ -1,8 +1,10 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { Check, History, Link2, MessageSquare, Trash2, X } from 'lucide-react';
+import { Archive, Check, History, Link2, MessageSquare, Trash2, X } from 'lucide-react';
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { formatRecurrenceSummary, recurrenceSchema } from '../../../shared/recurrence';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import {
+  useArchiveTask,
   useAssignees,
   useBootstrap,
   useCreateComment,
@@ -18,6 +20,11 @@ import { Markdown } from '../ui/Markdown';
 import { MentionTextarea } from '../ui/MentionTextarea';
 import { PropertyMenu } from '../ui/PropertyMenu';
 import { InlineText } from './InlineText';
+import { LabelPicker } from './LabelPicker';
+import { Subtasks } from './Subtasks';
+import { TaskAttachments } from './TaskAttachments';
+import { TaskPlanningEditor } from './TaskPlanningEditor';
+import { TaskReminders } from './TaskReminders';
 
 const statusOptions = statusOrder.map((status) => ({
   value: status,
@@ -47,7 +54,14 @@ function timestamp(value: string) {
 const activityFieldLabels: Record<string, string> = {
   assigneeEmail: 'Assignee',
   description: 'Description',
-  dueDate: 'Due date',
+  dueDate: 'Scheduled date',
+  dueTime: 'Scheduled time',
+  dueTimezone: 'Time zone',
+  durationMinutes: 'Duration (minutes)',
+  deadlineDate: 'Deadline',
+  recurrence: 'Repeat',
+  recurrenceCount: 'Completed occurrences',
+  occurrence: 'Occurrence',
   effort: 'Effort',
   priority: 'Priority',
   projectKey: 'Project',
@@ -71,13 +85,21 @@ function activityValue(field: string, value: unknown) {
   if (field === 'effort' && typeof value === 'string' && value in effortLabels) {
     return effortLabels[value as TaskEffort];
   }
+  if (field === 'recurrence') {
+    const parsed = recurrenceSchema.safeParse(value);
+    if (parsed.success) return formatRecurrenceSummary(parsed.data);
+  }
+  if (field === 'occurrence' && value && typeof value === 'object') {
+    const occurrence = value as { completedOn?: string; nextDueDate?: string | null };
+    return `Completed ${occurrence.completedOn}; ${occurrence.nextDueDate ? `next due ${occurrence.nextDueDate}` : 'series ended'}`;
+  }
   if (Array.isArray(value)) return value.length ? value.join(', ') : 'None';
   const display = String(value);
   return display.length > 100 ? `${display.slice(0, 97)}…` : display;
 }
 
 function activityChanges(event: TaskActivity) {
-  if (event.action !== 'updated') return [];
+  if (!['updated', 'recurrence_completed'].includes(event.action)) return [];
   return Object.entries(event.changes).flatMap(([field, rawChange]) => {
     if (!rawChange || typeof rawChange !== 'object') return [];
     const change = rawChange as { before?: unknown; after?: unknown };
@@ -92,17 +114,29 @@ function activityChanges(event: TaskActivity) {
 }
 
 function activityAction(action: string) {
+  if (action === 'recurrence_completed') return 'completed an occurrence';
+  if (action === 'archived') return 'archived this task';
+  if (action === 'restored') return 'restored this task';
   if (action === 'created') return 'created this task';
   if (action === 'commented') return 'commented';
   if (action === 'comment_deleted') return 'deleted a comment';
   return 'updated this task';
 }
 
-export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey: string }) {
+export function TaskDetail({
+  onClose,
+  taskKey,
+  onOpen,
+}: {
+  onClose: () => void;
+  taskKey: string;
+  onOpen?: (key: string) => void;
+}) {
   const bootstrap = useBootstrap();
   const task = useTask(taskKey);
   const projects = useProjects(true);
   const patch = usePatchTask();
+  const archive = useArchiveTask();
   const detail = task.data;
   const assignees = useAssignees(detail?.project.key);
   const createComment = useCreateComment(taskKey);
@@ -202,6 +236,22 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
             </button>
             {canEdit ? (
               <button
+                className="icon-button"
+                type="button"
+                aria-label="Archive task"
+                title="Archive task"
+                disabled={archive.isPending}
+                onClick={() =>
+                  detail &&
+                  archive.mutate({ key: taskKey, version: detail.version }, { onSuccess: onClose })
+                }
+              >
+                <Archive aria-hidden="true" />
+              </button>
+            ) : null}
+            {archive.isError ? <span role="alert">Could not archive. Try again.</span> : null}
+            {canEdit ? (
+              <button
                 className="button-primary"
                 disabled={patch.isPending || detail?.status === 'done'}
                 onClick={() => apply({ status: 'done' })}
@@ -209,6 +259,16 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
               >
                 <Check aria-hidden="true" />
                 {detail?.status === 'done' ? 'Completed' : 'Complete'}
+              </button>
+            ) : null}
+            {canEdit && detail?.recurrence && detail.status !== 'done' ? (
+              <button
+                className="button-secondary"
+                disabled={patch.isPending}
+                onClick={() => apply({ status: 'done', stopRecurrence: true })}
+                type="button"
+              >
+                Complete permanently
               </button>
             ) : null}
             <Dialog.Close aria-label="Close" className="icon-button" type="button">
@@ -291,9 +351,11 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
                 </div>
 
                 <div>
-                  <dt>Due</dt>
+                  <dt>Scheduled date</dt>
                   <dd>
                     <DuePicker
+                      recurrence={detail.recurrence ?? null}
+                      onRecurrenceChange={(recurrence) => apply({ recurrence })}
                       disabled={!canEdit}
                       onSelect={(dueDate) => apply({ dueDate })}
                       value={detail.dueDate}
@@ -301,6 +363,14 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
                   </dd>
                 </div>
 
+                {detail.dueTime !== undefined && tenantProfile.tasks.apiMode === 'legacy' ? (
+                  <div>
+                    <dt>Time and deadline</dt>
+                    <dd>
+                      <TaskPlanningEditor key={detail.key} task={detail} />
+                    </dd>
+                  </div>
+                ) : null}
                 {tenantProfile.tasks.effort.length ? (
                   <div>
                     <dt>Effort</dt>
@@ -357,6 +427,17 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
                   </dd>
                 </div>
 
+                <div>
+                  <dt>Labels</dt>
+                  <dd>
+                    <LabelPicker
+                      workspaceKey={detail.project.workspace.key}
+                      disabled={!canEdit}
+                      value={(detail.labels ?? []).map((l) => l.id)}
+                      onChange={(labelIds) => apply({ labelIds })}
+                    />
+                  </dd>
+                </div>
                 {detail.taskTypes.length ? (
                   <div>
                     <dt>Type</dt>
@@ -369,6 +450,7 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
                 ) : null}
               </dl>
 
+              <TaskReminders taskKey={taskKey} dueDate={detail.dueDate} />
               <section className="detail-section">
                 <h2>Description</h2>
                 {canEdit ? (
@@ -404,6 +486,13 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
                   </section>
                 )}
               </section>
+
+              <Subtasks task={detail} onOpen={onOpen ?? (() => {})} />
+              <TaskAttachments
+                taskKey={taskKey}
+                attachments={detail.attachments}
+                canEdit={detail.canEdit}
+              />
 
               {detail.content?.plainText || detail.content?.plain_text ? (
                 <section className="detail-section">

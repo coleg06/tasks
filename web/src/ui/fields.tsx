@@ -10,9 +10,11 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { addLocalDays, localDate } from '../../../shared/local-date';
+import type { RecurrenceRule } from '../../../shared/recurrence';
 import type { Assignee, TaskPriority, TaskStatus } from '../api/types';
 import { statusLabels } from '../api/types';
 import { useTaskCalendar } from '../tasks/useTaskCalendar';
+import { RecurrencePicker } from './RecurrencePicker';
 
 export function StatusGlyph({ status }: { status: TaskStatus }) {
   const className = `status-glyph status-${status}`;
@@ -184,6 +186,8 @@ function formatShortDate(value: string, now: Date = new Date()) {
 }
 
 export function DuePicker({
+  recurrence,
+  onRecurrenceChange,
   align = 'start',
   ariaLabel = 'Due date',
   disabled = false,
@@ -191,6 +195,8 @@ export function DuePicker({
   onSelect,
   value,
 }: {
+  recurrence?: RecurrenceRule | null;
+  onRecurrenceChange?: (rule: RecurrenceRule | null) => void;
   align?: 'start' | 'center' | 'end';
   ariaLabel?: string;
   disabled?: boolean;
@@ -232,6 +238,9 @@ export function DuePicker({
             <span className="menu-item-label">Next week</span>
             <span className="menu-item-hint">{formatShortDate(nextWeekIso)}</span>
           </button>
+          {onRecurrenceChange ? (
+            <RecurrencePicker value={recurrence ?? null} onChange={onRecurrenceChange} />
+          ) : null}
           <label className="menu-date">
             <span>Pick a date</span>
             <input

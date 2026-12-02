@@ -49,7 +49,7 @@ export function Composer({
         onSuccess: (task) => {
           setValue('');
           setMutationKey(crypto.randomUUID());
-          onCreated(task.key);
+          if (task) onCreated(task.key);
         },
       },
     );

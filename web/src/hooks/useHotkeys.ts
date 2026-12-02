@@ -20,6 +20,7 @@ export function useHotkeys(bindings: Hotkey[]) {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented) return;
       const typing = isTyping(event.target);
       const combo = event.metaKey || event.ctrlKey ? `mod+${event.key.toLowerCase()}` : null;
 

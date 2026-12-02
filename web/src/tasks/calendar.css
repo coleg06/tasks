@@ -1,0 +1,53 @@
+.task-calendar {
+  padding: 16px;
+}
+.calendar-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.calendar-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(130px, 1fr));
+  overflow-x: auto;
+  gap: 8px;
+}
+.calendar-day {
+  min-height: 260px;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 8px;
+  padding: 8px;
+}
+.calendar-day header {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.calendar-card {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px;
+  margin-bottom: 6px;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.calendar-overdue {
+  border-left: 3px solid #c44;
+  padding: 12px;
+  margin-bottom: 16px;
+}
+.integrations-form {
+  display: grid;
+  gap: 12px;
+  margin-block: 16px;
+}
+.integration-row {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border, #ddd);
+  overflow-wrap: anywhere;
+}

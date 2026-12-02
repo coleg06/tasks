@@ -13,6 +13,8 @@ import { updateAccountPreferences } from './account/api';
 import { registerAccountEmailRoutes } from './account/email';
 import { registerMcpTokenRoutes } from './account/mcp-tokens';
 import { registerNativeSessionRoutes } from './account/native-sessions';
+import { getProductivity } from './account/productivity';
+import { registerPushRoutes } from './account/push';
 import { readUserTimezone } from './account/timezone';
 import {
   getAdminOverview,
@@ -91,6 +93,7 @@ import { apiBodyLimit, securityHeaders } from './http-hardening';
 import { trustedUpstreamSettings, usesEnvTrustedUpstream } from './identity/auth-mode';
 import { resolveTasksIdentity } from './identity/context';
 import { trustedUpstreamIdentity } from './identity/trusted-upstream';
+import { registerCalendarRoutes } from './integrations/ical';
 import {
   ingestPortalDesignRequest,
   PORTAL_DESIGN_MAX_BYTES,
@@ -104,6 +107,7 @@ import {
   redirectPortalFacilityRequest,
 } from './integrations/portal-facility';
 import { ingestPortalSupportTicket, portalSupportHealth } from './integrations/portal-support';
+import { registerWebhookRoutes } from './integrations/webhooks';
 import { logApplicationError, logUnhandledError, requestLogger } from './logging';
 import { authenticateMcpRequest, McpAuthenticationError, mcpAuthErrorResponse } from './mcp/auth';
 import { mcpAvailability, mcpConfigurationProblems } from './mcp/config';
@@ -123,6 +127,8 @@ import { configuredHostedDomain, publicOrigin } from './runtime/identity-config'
 import { tenantRuntimeAdapters } from './runtime/tenant-adapters';
 import { taskServiceApi } from './task-service/api';
 import {
+  archiveTask,
+  bulkTasks,
   createComment,
   createProject,
   createTask,
@@ -132,14 +138,33 @@ import {
   listProjectMembers,
   listProjects,
   listTasks,
+  restoreTask,
   type TaskAppEnv,
   updateProject,
   updateTask,
   upsertProjectMember,
 } from './tasks/api';
+import {
+  deleteTaskAttachment,
+  downloadTaskAttachment,
+  uploadTaskAttachment,
+} from './tasks/attachments';
+import {
+  archivedProjects,
+  labelsApi,
+  projectArchive,
+  projectFavorite,
+  savedFiltersApi,
+} from './tasks/customization';
+import { registerReminderRoutes } from './tasks/reminders';
+import { projectSections, reorderTask } from './tasks/structure';
 import { recordClientError } from './telemetry/api';
 
 export const app = new Hono<TaskAppEnv>();
+
+// Internal API calls belong to the already observed external MCP request.
+// Object identity keeps this marker inaccessible to client-supplied headers.
+const observedMcpApiEnvironments = new WeakSet<Env>();
 
 function expectedBrowserOrigin(context: { env: Env; req: { url: string } }) {
   return publicOrigin(context.env, context.req.url);
@@ -350,7 +375,9 @@ app.use('/api/agent/v1/*', async (context, next) => {
   if (!tenantProfile.agent.enabled) return context.json({ error: 'not_found' }, 404);
   try {
     const client = await authenticateMcpRequest(context.req.raw, context.env);
-    observeMcpClientRequest(context.env, client.clientId);
+    if (!observedMcpApiEnvironments.has(context.env)) {
+      observeMcpClientRequest(context.env, client.clientId);
+    }
     // Credential scope is otherwise enforced only by the /mcp tool layer; apply it
     // to the HTTP surface too so a read-only credential cannot mutate directly.
     if (!['GET', 'HEAD'].includes(context.req.method) && client.scope !== 'read_write') {
@@ -475,8 +502,10 @@ app.all('/mcp', async (context) => {
   try {
     const client = await authenticateMcpRequest(context.req.raw, context.env);
     observeMcpClientRequest(context.env, client.clientId);
+    const apiEnvironment = { ...context.env };
+    observedMcpApiEnvironments.add(apiEnvironment);
     const callApi = createMcpApiCaller(
-      (input, init) => app.request(input, init, context.env, context.executionCtx),
+      (input, init) => app.request(input, init, apiEnvironment, context.executionCtx),
       context.req.raw,
     );
     const handler = await createTasksMcpHandler({
@@ -762,7 +791,12 @@ registerAccountEmailRoutes(app);
 registerMcpTokenRoutes(app);
 registerNativeSessionRoutes(app);
 registerNativeClientRoutes(app);
+registerReminderRoutes(app);
+registerPushRoutes(app);
 registerAdminEmailRoutes(app);
+app.get('/api/account/productivity', getProductivity);
+registerCalendarRoutes(app);
+registerWebhookRoutes(app);
 app.patch('/api/account/preferences', updateAccountPreferences);
 app.get('/api/task-alert-preferences', getTaskAlertPreferences);
 app.patch('/api/task-alert-preferences', updateTaskAlertPreferences);
@@ -774,6 +808,15 @@ if (tenantProfile.capabilities.mobileApi) {
   app.get('/api/mobile/v1/tasks', listTasks);
   app.post('/api/mobile/v1/tasks', (context) =>
     withMobileIdempotency(context, () => createTask(context)),
+  );
+  app.delete('/api/mobile/v1/tasks/:taskKey', (context) =>
+    withMobileIdempotency(context, () => archiveTask(context)),
+  );
+  app.post('/api/mobile/v1/tasks/:taskKey/restore', (context) =>
+    withMobileIdempotency(context, () => restoreTask(context)),
+  );
+  app.post('/api/mobile/v1/tasks/bulk', (context) =>
+    withMobileIdempotency(context, () => bulkTasks(context)),
   );
   app.get('/api/mobile/v1/tasks/:taskKey', getTask);
   app.patch('/api/mobile/v1/tasks/:taskKey', (context) =>
@@ -794,6 +837,15 @@ app.get('/api/agent/v1/tasks', listTasks);
 app.post('/api/agent/v1/tasks', (context) =>
   withMobileIdempotency(context, () => createTask(context)),
 );
+app.delete('/api/agent/v1/tasks/:taskKey', (context) =>
+  withMobileIdempotency(context, () => archiveTask(context)),
+);
+app.post('/api/agent/v1/tasks/:taskKey/restore', (context) =>
+  withMobileIdempotency(context, () => restoreTask(context)),
+);
+app.post('/api/agent/v1/tasks/bulk', (context) =>
+  withMobileIdempotency(context, () => bulkTasks(context)),
+);
 app.get('/api/agent/v1/tasks/:taskKey', getTask);
 app.patch('/api/agent/v1/tasks/:taskKey', (context) =>
   withMobileIdempotency(context, () => updateTask(context)),
@@ -801,14 +853,58 @@ app.patch('/api/agent/v1/tasks/:taskKey', (context) =>
 app.post('/api/agent/v1/tasks/:taskKey/comments', (context) =>
   withMobileIdempotency(context, () => createComment(context)),
 );
+app.get('/api/agent/v1/projects/:projectKey/sections', projectSections);
+app.post('/api/agent/v1/projects/:projectKey/sections', projectSections);
+app.patch('/api/agent/v1/projects/:projectKey/sections/:sectionKey', projectSections);
+app.delete('/api/agent/v1/projects/:projectKey/sections/:sectionKey', projectSections);
+app.post('/api/agent/v1/tasks/:taskKey/reorder', reorderTask);
+app.get('/api/agent/v1/labels', labelsApi);
+app.post('/api/agent/v1/labels', labelsApi);
+app.patch('/api/agent/v1/labels/:labelId', labelsApi);
+app.delete('/api/agent/v1/labels/:labelId', labelsApi);
+app.get('/api/agent/v1/saved-filters', savedFiltersApi);
+app.post('/api/agent/v1/saved-filters', savedFiltersApi);
+app.patch('/api/agent/v1/saved-filters/:filterKey', savedFiltersApi);
+app.delete('/api/agent/v1/saved-filters/:filterKey', savedFiltersApi);
+app.get('/api/agent/v1/projects/archived', archivedProjects);
+app.get('/api/agent/v1/projects', listProjects);
+app.patch('/api/agent/v1/projects/:projectKey', requireRuntimeFeature('projects'), updateProject);
+app.post('/api/agent/v1/projects/:projectKey/favorite', projectFavorite);
+app.post(
+  '/api/agent/v1/projects/:projectKey/archive',
+  requireRuntimeFeature('projects'),
+  projectArchive,
+);
 app.all('/api/agent/v1/*', (context) => context.json({ error: 'not_found' }, 404));
 
 app.get('/api/tasks', listTasks);
 app.post('/api/tasks', createTask);
+app.delete('/api/tasks/:taskKey', archiveTask);
+app.post('/api/tasks/:taskKey/restore', restoreTask);
+app.post('/api/tasks/bulk', bulkTasks);
 app.get('/api/tasks/:taskKey', getTask);
+app.post('/api/tasks/:taskKey/attachments', uploadTaskAttachment);
+app.get('/api/tasks/:taskKey/attachments/:attachmentKey/download', downloadTaskAttachment);
+app.delete('/api/tasks/:taskKey/attachments/:attachmentKey', deleteTaskAttachment);
 app.patch('/api/tasks/:taskKey', updateTask);
 app.post('/api/tasks/:taskKey/comments', createComment);
 app.delete('/api/tasks/:taskKey/comments/:commentId', deleteComment);
+app.post('/api/tasks/:taskKey/reorder', reorderTask);
+app.get('/api/projects/:projectKey/sections', projectSections);
+app.post('/api/projects/:projectKey/sections', projectSections);
+app.patch('/api/projects/:projectKey/sections/:sectionKey', projectSections);
+app.delete('/api/projects/:projectKey/sections/:sectionKey', projectSections);
+app.get('/api/labels', labelsApi);
+app.post('/api/labels', labelsApi);
+app.patch('/api/labels/:labelId', labelsApi);
+app.delete('/api/labels/:labelId', labelsApi);
+app.get('/api/saved-filters', savedFiltersApi);
+app.post('/api/saved-filters', savedFiltersApi);
+app.patch('/api/saved-filters/:filterKey', savedFiltersApi);
+app.delete('/api/saved-filters/:filterKey', savedFiltersApi);
+app.post('/api/projects/:projectKey/favorite', projectFavorite);
+app.post('/api/projects/:projectKey/archive', requireRuntimeFeature('projects'), projectArchive);
+app.get('/api/projects/archived', archivedProjects);
 app.get('/api/projects', listProjects);
 app.post('/api/projects', requireRuntimeFeature('projects'), createProject);
 app.patch('/api/projects/:projectKey', requireRuntimeFeature('projects'), updateProject);

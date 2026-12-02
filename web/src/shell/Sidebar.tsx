@@ -23,16 +23,23 @@ import { releaseLabel } from '../../../shared/release-label';
 import { defaultRuntimeFeatures } from '../../../shared/runtime-features';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import { TASKS_RELEASE_VERSION } from '../../../shared/version';
+import { useSavedFilters } from '../api/customization';
 import { useBootstrap, useProjects } from '../api/queries';
 import type { TaskView } from '../api/types';
 import { viewLabels } from '../api/types';
+import { clearOfflineData } from '../offline/queue';
 import { CreateProjectDialog } from '../projects/CreateProjectDialog';
+import { nestedProjects, ProjectIcon } from '../projects/ProjectCustomizationFields';
 import { mergeSearch, useTasksSearch } from '../router';
 import { taskProjectNavigation, taskViewNavigation } from '../search-params';
+import { IntegrationsDialog } from '../tasks/IntegrationsDialog';
 import { McpTokensDialog } from '../tasks/McpTokensDialog';
 import { NativeSessionsDialog } from '../tasks/NativeSessionsDialog';
+import { ProductivityDialog } from '../tasks/ProductivityDialog';
 import { TaskPreferencesDialog } from '../tasks/TaskPreferencesDialog';
+import { DueReminders } from '../tasks/TaskReminders';
 import { Avatar } from '../ui/fields';
+import { CustomizationSections } from './CustomizationSections';
 
 const viewIcons: Record<TaskView, typeof ListTodo> = {
   inbox: Archive,
@@ -60,6 +67,8 @@ export function Sidebar({
   const [createOpen, setCreateOpen] = useState(false);
   const [nativeOpen, setNativeOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
+  const [productivityOpen, setProductivityOpen] = useState(false);
+  const [integrationsOpen, setIntegrationsOpen] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [sidebarScrolling, setSidebarScrolling] = useState(false);
   const signOutForm = useRef<HTMLFormElement>(null);
@@ -115,6 +124,7 @@ export function Sidebar({
 
   const closeMobile = () => onMobileClose?.();
 
+  const savedFilters = useSavedFilters();
   return (
     <aside className={`tasks-sidebar${mobileOpen ? ' is-mobile-open' : ''}`}>
       <div
@@ -144,7 +154,42 @@ export function Sidebar({
           </button>
         ) : null}
         {showTaskWorkspace ? (
+          <details className="tasks-projects" open>
+            <summary className="tasks-projects-heading">Favorites</summary>
+            {(projects.data ?? [])
+              .filter((p) => p.isFavorite)
+              .map((p) => (
+                <Link
+                  key={p.key}
+                  to="/"
+                  search={mergeSearch({ project: p.key, filter: undefined, task: undefined })}
+                >
+                  <ProjectIcon project={p} />
+                  {p.name}
+                </Link>
+              ))}
+            {(savedFilters.data ?? [])
+              .filter((f) => f.isFavorite)
+              .map((f) => (
+                <Link
+                  key={f.key}
+                  to="/"
+                  search={mergeSearch({
+                    view: 'all',
+                    project: undefined,
+                    filter: f.key,
+                    label: undefined,
+                    task: undefined,
+                  })}
+                >
+                  ★ {f.name}
+                </Link>
+              ))}
+          </details>
+        ) : null}
+        {showTaskWorkspace ? (
           <nav className="tasks-nav" aria-label="Task views">
+            <DueReminders />
             {(Object.keys(viewLabels) as TaskView[]).map((view) => {
               const Icon = viewIcons[view];
               return (
@@ -160,7 +205,11 @@ export function Sidebar({
                       : undefined
                   }
                   onClick={closeMobile}
-                  search={mergeSearch(taskViewNavigation(view))}
+                  search={mergeSearch({
+                    ...taskViewNavigation(view),
+                    filter: undefined,
+                    label: undefined,
+                  })}
                   to="/"
                 >
                   <Icon aria-hidden="true" />
@@ -234,12 +283,17 @@ export function Sidebar({
               <Folder aria-hidden="true" /> All projects
             </Link>
 
-            {(projects.data ?? []).map((project) => (
+            {nestedProjects(projects.data ?? []).map(({ project, depth }) => (
               <Link
                 className={onTasks && search.project === project.key ? 'is-active' : ''}
+                style={{ paddingLeft: `${12 + depth * 16}px` }}
                 key={project.key}
                 onClick={closeMobile}
-                search={mergeSearch(taskProjectNavigation(project.key, search.view))}
+                search={mergeSearch({
+                  ...taskProjectNavigation(project.key, search.view),
+                  filter: undefined,
+                  label: undefined,
+                })}
                 title={
                   project.type === 'personal'
                     ? 'Private to you'
@@ -250,13 +304,14 @@ export function Sidebar({
                 {project.type === 'personal' ? (
                   <LockKeyhole aria-hidden="true" />
                 ) : (
-                  <Folder aria-hidden="true" />
+                  <ProjectIcon project={project} />
                 )}{' '}
                 {project.name}
               </Link>
             ))}
           </section>
         ) : null}
+        {showTaskWorkspace ? <CustomizationSections /> : null}
       </div>
 
       {/* One control rather than three stacked blocks. Everything about the
@@ -302,6 +357,19 @@ export function Sidebar({
                   App sessions
                 </DropdownMenu.Item>
               ) : null}
+              {canViewTasks ? (
+                <DropdownMenu.Item className="menu-item" onSelect={() => setProductivityOpen(true)}>
+                  <span className="menu-item-icon">
+                    <BarChart3 aria-hidden="true" />
+                  </span>
+                  <span className="menu-item-label">Your productivity</span>
+                </DropdownMenu.Item>
+              ) : null}
+              {canViewTasks ? (
+                <DropdownMenu.Item className="menu-item" onSelect={() => setIntegrationsOpen(true)}>
+                  Calendar &amp; Webhooks
+                </DropdownMenu.Item>
+              ) : null}
               {hasPreferences ? (
                 <DropdownMenu.Item className="menu-item" onSelect={() => setPreferencesOpen(true)}>
                   <span className="menu-item-icon">
@@ -323,7 +391,9 @@ export function Sidebar({
               {hasAccountLinks ? <DropdownMenu.Separator className="menu-separator" /> : null}
               <DropdownMenu.Item
                 className="menu-item"
-                onSelect={() => signOutForm.current?.submit()}
+                onSelect={() => {
+                  void clearOfflineData().finally(() => signOutForm.current?.submit());
+                }}
               >
                 <span className="menu-item-icon">
                   <LogOut aria-hidden="true" />
@@ -357,6 +427,13 @@ export function Sidebar({
       ) : null}
       {nativeOpen ? <NativeSessionsDialog onOpenChange={setNativeOpen} /> : null}
       {mcpOpen ? <McpTokensDialog open={mcpOpen} onOpenChange={setMcpOpen} /> : null}
+      <ProductivityDialog
+        key={user?.email}
+        account={user?.email ?? ''}
+        open={productivityOpen}
+        onOpenChange={setProductivityOpen}
+      />
+      <IntegrationsDialog open={integrationsOpen} onOpenChange={setIntegrationsOpen} />
       <TaskPreferencesDialog
         onOpenChange={setPreferencesOpen}
         open={preferencesOpen}

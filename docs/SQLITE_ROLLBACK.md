@@ -2,7 +2,7 @@
 
 A plain older image cannot start on the migrated SQLite database: its migration checker
 rejects unknown applied names. Use the **current migration bundle** for this offline down-migration.
-It supports exactly migrations through 0025 including `0024_native_session_ids.sql`, validates their checksums, and requires a new backup
+It supports exactly migrations through 0032 including `0024_native_session_ids.sql`, validates their checksums, and requires a new backup
 file. It refuses unknown later migrations, pending migrations and an existing backup path.
 
 1. Stop all application replicas, schedulers and other writers using this SQLite file. Keep traffic
@@ -16,9 +16,9 @@ file. It refuses unknown later migrations, pending migrations and an existing ba
    ```
 
    The command first creates a complete consistent SQLite backup (mode 0600), then transactionally
-   removes the 0021–0024 feature tables, session and credential revocation triggers, added delivery index,
-   the 0025 timezone column and their six migration-history entries. Original users, tasks, comments, delivery records, legacy
-   category flags and all other pre-existing tables/history remain. All new session, MCP/native credential, email policy,
+   removes the 0032 `calendar_feeds` and `user_webhooks` tables (and webhook-limit trigger), the 0031 `task_reminders` and `push_subscriptions` tables, the 0030 `task_attachments` table, the four 0029 planning columns, the 0028 customization tables/project columns, the 0027 task-structure triggers/indexes/columns and `project_sections` table, the 0026 recurrence columns, the 0025 timezone column, the 0021–0024 feature tables, session and credential revocation triggers, added delivery index,
+   and their corresponding migration-history entries. Original users, tasks, comments, delivery records, legacy
+   category flags and all other pre-existing tables/history remain. All calendar feed, webhook, reminder, push subscription, attachment metadata, section/sub-task/ordering, recurrence, session, MCP/native credential, email policy,
    quota and digest data survives **in the backup**, but is removed from the active database.
    Failure inside the down-migration rolls back its transaction. A backup failure changes no schema.
 3. With the actual 1.10.0 bundle and its own migrations directory, run
@@ -51,10 +51,54 @@ gateway/configuration boundary and verify it is disabled. Do not infer that a pe
 table constrains an older binary. No tenant configuration or credentials are changed by this tool.
 
 Keep the backup offline for retention/recovery; do not replay notifications from it. A later normal
-forward upgrade reapplies 0021–0025 with fresh defaults and empty sessions/credentials/quotas/digests and timezone reset to UTC, while
+forward upgrade reapplies 0021–0032 with fresh defaults and empty calendar feeds/webhooks/reminders/push subscriptions/attachments/sections/sessions/credentials/quotas/digests and timezone reset to UTC, while
 legacy category opt-outs remain. Do not replay historical events. This resets new email settings
 and quota history; recovery of those settings requires a separately reviewed reconciliation.
 
 This command is SQLite-only. It refuses D1-export databases through the normal migration guard.
 It is not a D1 down-migration or proof of prior-Worker compatibility; D1 recovery must retain the
 additive schema and use a separately verified Worker rollback or forward fix.
+
+Migration 0027 rollback removes parent/section associations and manual order from the active
+database while preserving tasks. Sections, sub-task links, and recurrence fields survive in the
+mandatory backup.
+
+## Slice G (0028) rollback
+
+Use this command only when both the SQLite database and the migration bundle end at 0028.
+Stop all writers, run the CLI from the matching 0028 image, and choose a new protected backup path.
+
+```sh
+node dist/migrate.js --rollback-slice-g --backup=/data/tasks-before-slice-g.db
+```
+
+This SQLite-only operation validates all applied checksums, refuses pending or later migrations,
+creates a complete mode-0600 backup, then transactionally removes only migration 0028, its triggers,
+label attachments, labels, saved filters, favorites and the three added project columns. All prior
+migration history (including 0023–0027 when present), project archive state and task data remain.
+The prior image must use the exact prior migration bundle and pass its status check before serving.
+Customization survives in the backup only; a forward upgrade creates empty customization tables.
+For D1 use a separately verified compatible Worker or forward fix; this command does not down-migrate D1.
+
+## Planning (0029), attachments (0030), reminders/push (0031), and calendar/webhooks (0032) in combined rollback
+
+The full rollback recognizes the canonical 0021–0032 feature ledger (including the exact
+0024 session-ID supplement). It removes `user_webhooks` (and its `user_webhooks_limit` trigger)
+and `calendar_feeds` first, then `task_reminders` and `push_subscriptions`, `task_attachments`,
+0029 planning columns, 0028 customization, 0027 hierarchy/sections/manual ordering, recurrence,
+timezone, and credentials/sessions/email. Stored attachment blobs are retained in object storage
+and must be managed separately. The native session mapping is dropped before native access tokens.
+Historical native checksums remain validated with the preserved source-selection logic; no ledger
+rewrite occurs. The mandatory backup retains calendar feeds, webhooks, reminders, push
+subscriptions, attachment metadata, planning values, labels, sections, recurrence and native
+credentials. Tasks retain their legacy scheduled date after rollback; re-upgrade restores nullable
+planning and recurrence defaults and empty customization/attachment/reminder/push/integration
+tables. Restoring or reapplying migrations does not recover revoked feed URLs unless the backup is
+restored. Unknown later migrations are rejected. For a database at 0032, the supported SQLite
+down-migration in this bundle targets 1.10.0.
+
+Webhook signing secrets are AES-GCM encrypted with a key derived from `SESSION_SECRET`; rotating
+that secret requires recreating webhooks. Delivery uses Node HTTPS with pinned public IPv4 DNS
+answers, a five-second deadline, and no redirect following. IPv6 destinations and runtimes without
+this transport fail closed. No retry queue is provided; delivery status is visible in account
+settings.

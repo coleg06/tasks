@@ -59,6 +59,7 @@ export const portalDesignRequestSchema = z
       .min(1)
       .max(9)
       .refine((values) => new Set(values).size === values.length),
+    design_language: z.enum(['', 'en', 'es', 'bilingual']).optional(),
     reprint_details: answer,
     design_details: answer.refine((s) => s.trim().length > 0),
     specific_elements: answer,
@@ -137,7 +138,13 @@ async function dependencies(env: Env) {
 const campusLabel = (campus: string) => settings()?.campusLabels?.[campus] ?? 'Not specified';
 export function formatPortalDesignRequest(request: PortalDesignRequest) {
   const p = request;
-  const ending = ` — ${p.campus ? campusLabel(p.campus) : 'No campus'} — due ${p.needed_by}`;
+  const languageLabels = {
+    en: 'English',
+    es: 'Spanish',
+    bilingual: 'Bilingual (English & Spanish)',
+  };
+  const language = p.design_language ? languageLabels[p.design_language] : 'Not specified';
+  const ending = ` — ${p.campus ? campusLabel(p.campus) : 'No campus'}${p.design_language === 'bilingual' ? ' — Bilingual' : ''} — due ${p.needed_by}`;
   const name = p.requester.name.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ');
   const title = `Design request: ${name.slice(0, 240 - 16 - ending.length)}${ending}`;
   const suffix = [
@@ -150,6 +157,7 @@ export function formatPortalDesignRequest(request: PortalDesignRequest) {
     `Requester: ${p.requester.name} <${p.requester.email}>`,
     `Campus: ${campusLabel(p.campus)}`,
     `Design assets: ${p.design_assets.join(', ')}`,
+    `Design language: ${language}`,
   ];
   const sections: [string, string][] = [
     ['Design details', p.design_details],

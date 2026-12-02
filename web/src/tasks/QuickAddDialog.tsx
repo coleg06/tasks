@@ -132,7 +132,7 @@ export function QuickAddDialog({
       },
       {
         onSuccess: (task) => {
-          onCreated(task.key);
+          if (task) onCreated(task.key);
           if (!keepOpen) {
             onClose();
             return;

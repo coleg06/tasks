@@ -161,9 +161,53 @@ describe('design payload and formatter', () => {
       }).title.length,
     ).toBeLessThanOrEqual(240);
   });
+  it('accepts legacy payloads and shows unspecified language immediately after assets', () => {
+    expect(portalDesignRequestSchema.parse(payload)).toEqual(payload);
+    const formatted = formatPortalDesignRequest(payload);
+    expect(formatted.description).toContain(
+      `Design assets: ${payload.design_assets.join(', ')}\n\nDesign language: Not specified\n\nDesign details:`,
+    );
+    expect(formatPortalDesignRequest({ ...payload, design_language: '' })).toEqual(formatted);
+  });
+  it.each([
+    ['', 'Not specified'],
+    ['en', 'English'],
+    ['es', 'Spanish'],
+    ['bilingual', 'Bilingual (English & Spanish)'],
+  ] as const)(
+    'accepts and formats design language %s independently of request locale',
+    (value, label) => {
+      const parsed = portalDesignRequestSchema.parse({ ...payload, design_language: value });
+      expect(formatPortalDesignRequest(parsed).description).toContain(`Design language: ${label}`);
+      expect(formatPortalDesignRequest(parsed).description).toContain(
+        'Request language: Spanish (es)',
+      );
+      if (value !== 'bilingual') {
+        expect(formatPortalDesignRequest(parsed).title).toBe(
+          formatPortalDesignRequest(payload).title,
+        );
+      }
+    },
+  );
+  it.each([undefined, '', 'en', 'es', 'bilingual'] as const)(
+    'preserves the complete title suffix and 240-character cap for language %s',
+    (design_language) => {
+      const ending = ` — ${config?.campusLabels?.[payload.campus] ?? 'No campus'}${design_language === 'bilingual' ? ' — Bilingual' : ''} — due 2026-01-01`;
+      const request = { ...payload, design_language };
+      expect(formatPortalDesignRequest(request).title).toBe(`Design request: María Pérez${ending}`);
+      const title = formatPortalDesignRequest({
+        ...request,
+        requester: { ...payload.requester, name: 'x'.repeat(320) },
+      }).title;
+      expect(title).toHaveLength(240);
+      expect(title.endsWith(ending)).toBe(true);
+    },
+  );
   it('rejects malformed dates, uppercase UUIDs, unknown fields, duplicate assets and unsafe file metadata', () => {
     for (const patch of [
       { version: 2 },
+      { design_language: 'fr' },
+      { design_language: null },
       { needed_by: '2026-02-30' },
       { submitted_at: '2026-01-01T01:00:00+01:00' },
       { submission_id: id.toUpperCase() },

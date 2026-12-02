@@ -105,6 +105,24 @@ describe('TaskRow inline controls and layout', () => {
     expect(container.querySelector('.task-row-project')?.textContent).toBe('Operations');
   });
 
+  it('renders named colored label chips', () => {
+    act(() =>
+      root.render(
+        createElement(TaskRow, {
+          canEdit: false,
+          isFocused: false,
+          isOpen: false,
+          onOpen: vi.fn(),
+          task: sampleTask({ labels: [{ id: 1, name: 'Urgent', color: 'red' }] }),
+        }),
+      ),
+    );
+    expect(container.querySelector('.label-chip')?.textContent).toBe('Urgent');
+    expect((container.querySelector('.label-chip') as HTMLElement).style.color).toBe(
+      'rgb(220, 38, 38)',
+    );
+  });
+
   it('omits the redundant project column when already scoped to a single project', () => {
     act(() => {
       root.render(
@@ -123,4 +141,29 @@ describe('TaskRow inline controls and layout', () => {
     expect(container.querySelector('.task-row-project')).toBeNull();
     expect(container.querySelector('.task-row-priority button.property-value')).toBeNull();
   });
+});
+
+it('selects a task with an accessible checkbox and preserves Shift-click', () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const onSelect = vi.fn();
+  act(() =>
+    root.render(
+      createElement(TaskRow, {
+        task: sampleTask(),
+        canEdit: true,
+        isFocused: false,
+        isOpen: false,
+        onOpen: vi.fn(),
+        selected: true,
+        onSelect,
+      }),
+    ),
+  );
+  const checkbox = host.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  expect(checkbox?.checked).toBe(true);
+  expect(checkbox?.getAttribute('aria-label')).toContain('Select Prepare release checklist');
+  act(() => checkbox?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })));
+  expect(onSelect).toHaveBeenCalledWith(true);
+  act(() => root.unmount());
 });

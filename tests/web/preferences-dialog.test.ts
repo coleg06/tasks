@@ -62,6 +62,8 @@ describe('task preferences dialog', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        if (url.startsWith('/api/account/push-subscriptions'))
+          return Response.json({ subscriptions: [] });
         if (url.startsWith('/api/account/email-preferences'))
           return Response.json({
             preferences: {

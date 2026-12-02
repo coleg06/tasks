@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import { validTimeZone } from '../../shared/local-date';
+import { PROJECT_COLORS, PROJECT_ICONS } from '../../shared/project-customization';
+import { recurrenceSchema } from '../../shared/recurrence';
+import { taskPlanningShape } from '../../shared/task-planning';
 import { tenantProfile } from '../../shared/tenant-profile';
 
 export const healthSchema = z.object({
@@ -84,7 +87,13 @@ export const accountPreferencesSchema = z.object({
 });
 
 export const taskMutationSchema = z.object({
+  ...taskPlanningShape,
+  parentTaskKey: z.string().min(1).max(80).nullable().optional(),
+  sectionKey: z.string().min(1).max(80).nullable().optional(),
+  labelIds: z.array(z.number().int().positive()).max(50).optional(),
+  labels: z.array(z.string().min(1).max(60)).max(50).optional(),
   mutationKey: z.uuid().optional(),
+  recurrence: recurrenceSchema.nullable().optional(),
   title: z.string().trim().min(1).max(240),
   description: z.string().max(10_000),
   status: taskStatusSchema,
@@ -99,12 +108,16 @@ export const taskMutationSchema = z.object({
 export const taskPatchSchema = taskMutationSchema
   .omit({ mutationKey: true })
   .partial()
+  .extend({ stopRecurrence: z.boolean().optional() })
   .refine((value) => Object.keys(value).length > 0, {
     message: 'At least one property is required.',
   });
 
 export const projectSettingsPatchSchema = z
   .object({
+    color: z.enum(PROJECT_COLORS).nullable().optional(),
+    icon: z.enum(PROJECT_ICONS).nullable().optional(),
+    parentProjectKey: z.string().min(1).max(40).nullable().optional(),
     name: z.string().trim().min(1).max(80).optional(),
     description: z.string().trim().max(500).optional(),
     visibility: z.enum(['workspace', 'private']).optional(),
@@ -114,6 +127,15 @@ export const projectSettingsPatchSchema = z
   });
 
 export const taskSummarySchema = z.object({
+  ...taskPlanningShape,
+  parent: z.object({ key: z.string(), reference: z.string(), title: z.string() }).nullable(),
+  section: z.object({ key: z.string(), name: z.string() }).nullable(),
+  subtaskCount: z.number(),
+  completedSubtaskCount: z.number(),
+  manualSortKey: z.string().nullable(),
+  labels: z
+    .array(z.object({ id: z.number(), name: z.string(), color: z.string().nullable() }))
+    .default([]),
   key: z.string(),
   title: z.string(),
   description: z.string(),
@@ -121,10 +143,13 @@ export const taskSummarySchema = z.object({
   priority: taskPrioritySchema,
   effort: taskEffortSchema,
   dueDate: z.string().nullable(),
+  recurrence: recurrenceSchema.nullable().optional(),
+  recurrenceCount: z.number().int().nonnegative().optional(),
   completedAt: z.string().nullable(),
   assignee: z.object({ name: z.string(), email: z.string().nullable() }).nullable(),
   taskTypes: z.array(z.string()),
   attachments: z.array(z.unknown()),
+  attachmentCount: z.number().int().nonnegative().default(0),
   project: z.object({
     key: z.string(),
     name: z.string(),

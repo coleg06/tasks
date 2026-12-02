@@ -1,14 +1,20 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useState } from 'react';
+import type { RecurrenceRule } from '../../../shared/recurrence';
+import type { TaskPlanning } from '../../../shared/task-planning';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import { useAssignees, useCreateTask } from '../api/queries';
 import type { Project, TaskEffort, TaskPatch, TaskPriority, TaskStatus } from '../api/types';
 import { effortLabels, priorityLabels, statusLabels, statusOrder } from '../api/types';
 import { isoDateOffset } from '../ui/fields';
+import { PlanningFields } from '../ui/PlanningFields';
+import { RecurrencePicker } from '../ui/RecurrencePicker';
+import { LabelPicker } from './LabelPicker';
 import { useTaskCalendar } from './useTaskCalendar';
 
 export function TaskCreateSheet({
+  initialDueDate,
   initialProjectKey,
   initialValues,
   onCreated,
@@ -16,6 +22,7 @@ export function TaskCreateSheet({
   open,
   projects,
 }: {
+  initialDueDate?: string | undefined;
   initialProjectKey: string;
   initialValues?: TaskPatch | undefined;
   onCreated: (key: string) => void;
@@ -28,6 +35,7 @@ export function TaskCreateSheet({
       projects.find((project) => project.key === initialProjectKey)?.key ?? projects[0]?.key ?? '',
     [initialProjectKey, projects],
   );
+  const [labelIds, setLabelIds] = useState<number[]>([]);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const { now, timezone } = useTaskCalendar();
@@ -38,12 +46,21 @@ export function TaskCreateSheet({
   );
   const [effort, setEffort] = useState<TaskEffort | ''>('');
   const [assigneeEmail, setAssigneeEmail] = useState('');
-  const [dueDate, setDueDate] = useState('');
+  const [recurrence, setRecurrence] = useState<RecurrenceRule | null>(null);
+  const [dueDate, setDueDate] = useState(initialDueDate ?? '');
+  const [planning, setPlanning] = useState<TaskPlanning>({
+    dueDate: initialDueDate ?? null,
+    dueTime: null,
+    dueTimezone: null,
+    durationMinutes: null,
+    deadlineDate: null,
+  });
   const [mutationKey, setMutationKey] = useState(() => crypto.randomUUID());
   const assignees = useAssignees(projectKey || undefined);
   const createTask = useCreateTask();
 
   function resetForm() {
+    setLabelIds([]);
     setTitle('');
     setDescription('');
     setProjectKey(availableInitialProject);
@@ -54,11 +71,20 @@ export function TaskCreateSheet({
     setEffort('');
     setAssigneeEmail('');
     setDueDate('');
+    setPlanning({
+      dueDate: null,
+      dueTime: null,
+      dueTimezone: null,
+      durationMinutes: null,
+      deadlineDate: null,
+    });
+    setRecurrence(null);
     setMutationKey(crypto.randomUUID());
   }
 
   useEffect(() => {
     if (open && availableInitialProject) {
+      const resolvedDueDate = initialValues?.dueDate ?? initialDueDate ?? '';
       setProjectKey(initialValues?.projectKey ?? availableInitialProject);
       setStatus(initialValues?.status ?? statusOrder[0] ?? 'not_started');
       setPriority(
@@ -68,11 +94,16 @@ export function TaskCreateSheet({
             : (tenantProfile.tasks.priorities[0] ?? '')),
       );
       setAssigneeEmail(initialValues?.assigneeEmail ?? '');
-      setDueDate(initialValues?.dueDate ?? '');
+      setDueDate(resolvedDueDate);
+      setPlanning((current) => ({
+        ...current,
+        dueDate: resolvedDueDate || null,
+      }));
     }
-  }, [availableInitialProject, initialValues, open]);
+  }, [availableInitialProject, initialDueDate, initialValues, open]);
 
   function changeProject(nextProjectKey: string) {
+    setLabelIds([]);
     setProjectKey(nextProjectKey);
     setAssigneeEmail('');
   }
@@ -89,13 +120,23 @@ export function TaskCreateSheet({
         priority: priority || null,
         effort: effort || null,
         assigneeEmail: assigneeEmail || null,
+        ...(tenantProfile.tasks.apiMode === 'legacy' &&
+        Object.entries(planning).some(([key, value]) => key !== 'dueDate' && value !== null)
+          ? {
+              ...planning,
+              dueTime: dueDate ? planning.dueTime : null,
+              dueTimezone: dueDate ? planning.dueTimezone : null,
+            }
+          : {}),
         dueDate: dueDate || null,
+        recurrence,
         taskTypes: [],
+        labelIds,
       },
       {
         onSuccess: (task) => {
           resetForm();
-          onCreated(task.key);
+          if (task) onCreated(task.key);
         },
       },
     );
@@ -206,7 +247,7 @@ export function TaskCreateSheet({
 
               <div className="task-create-field">
                 <label>
-                  <span>Due date</span>
+                  <span>Scheduled date</span>
                   <input
                     onChange={(event) => setDueDate(event.target.value)}
                     type="date"
@@ -245,6 +286,12 @@ export function TaskCreateSheet({
                 </div>
               </div>
 
+              <RecurrencePicker value={recurrence} onChange={setRecurrence} />
+              <LabelPicker
+                value={labelIds}
+                onChange={setLabelIds}
+                workspaceKey={projects.find((p) => p.key === projectKey)?.workspace.key}
+              />
               <label>
                 <span>Priority</span>
                 <select
@@ -277,6 +324,14 @@ export function TaskCreateSheet({
                 </label>
               ) : null}
             </div>
+
+            {tenantProfile.tasks.apiMode === 'legacy' ? (
+              <PlanningFields
+                defaultTimezone={timezone}
+                value={{ ...planning, dueDate: dueDate || null }}
+                onChange={setPlanning}
+              />
+            ) : null}
 
             {createTask.error ? (
               <p className="form-error" role="alert">

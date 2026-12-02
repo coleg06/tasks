@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TaskSummary } from '../../web/src/api/types';
-import { sortTasks } from '../../web/src/tasks/sorting';
+import { sortCalendarTasks, sortTasks } from '../../web/src/tasks/sorting';
 
 function task(key: string, overrides: Partial<TaskSummary> = {}): TaskSummary {
   return {
@@ -62,6 +62,36 @@ describe('task sorting', () => {
     expect(keys(sortTasks(tasks, 'due_desc'))).toEqual(['1', '2', '3']);
   });
 
+  it('orders a scheduled day by wall time, zone and sequence in either date direction', () => {
+    const day = { dueDate: '2026-12-01' };
+    const morning = { ...day, dueTime: '09:00', dueTimezone: 'Europe/London' };
+    const rows = [
+      task('1', { ...morning, dueTime: '15:00' }),
+      task('2', morning),
+      task('3', day),
+      task('4', { ...morning, dueTimezone: 'America/Chicago' }),
+      task('5', morning),
+    ];
+    for (const sort of ['due_asc', 'due_desc'] as const) {
+      expect(keys(sortTasks(rows, sort))).toEqual(['3', '4', '5', '2', '1']);
+    }
+  });
+
+  it('orders agenda dates before priority, then times while preserving all-day sequence', () => {
+    const day = { dueDate: '2026-12-01' };
+    const morning = { ...day, dueTime: '09:00', dueTimezone: 'UTC' };
+    const rows = [
+      task('1', { ...morning, dueTime: '15:00', priority: 'high' }),
+      task('2', morning),
+      task('3', day),
+      task('4', morning),
+      task('5', day),
+      task('6', { dueDate: '2026-11-30', priority: 'low', status: 'blocked' }),
+    ];
+    expect(keys(sortCalendarTasks(rows))).toEqual(['6', '3', '5', '4', '2', '1']);
+    expect(rows[0]?.key).toBe('1');
+  });
+
   it('sorts by date added and last update', () => {
     expect(keys(sortTasks(tasks, 'created_desc'))).toEqual(['2', '3', '1']);
     expect(keys(sortTasks(tasks, 'created_asc'))).toEqual(['1', '3', '2']);
@@ -79,4 +109,15 @@ describe('task sorting', () => {
     expect(keys(sortTasks(tasks, 'title_desc'))).toEqual(['3', '1', '2']);
     expect(tasks).toEqual(original);
   });
+});
+
+it('uses case-sensitive fractional keys and preserves legacy order without mutating the cache', () => {
+  const rows = [
+    task('1', { manualSortKey: 'a0' }),
+    task('2', { manualSortKey: 'Zz' }),
+    task('3'),
+    task('4'),
+  ];
+  expect(keys(sortTasks(rows, 'manual'))).toEqual(['2', '1', '3', '4']);
+  expect(keys(rows)).toEqual(['1', '2', '3', '4']);
 });

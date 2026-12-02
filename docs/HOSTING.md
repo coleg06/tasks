@@ -50,7 +50,8 @@ time of writing).
   `GOOGLE_CLIENT_SECRET`, and the optional settings in the table below) with `wrangler secret put`.
 - Migrations: `wrangler d1 migrations apply <database>` from the repository root, or
   `CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node scripts/apply-d1-migrations.mjs <database>`.
-  Apply them before or immediately after deploying a release that adds one.
+  Prefer applying additive migrations before serving the new release. Follow the specific
+  compatibility contract for any code-before-migration rollout.
 - Static assets are served by Cloudflare without running the Worker. The build copies
   `web/public/_headers` into `web/dist` so these responses receive the same `nosniff`, framing,
   base-URI and referrer protections as application routes. Preserve this file when publishing assets.
@@ -431,6 +432,12 @@ mechanism. Missing profile/secret returns 503; an invalid Bearer credential retu
 submission UUID/time, requester name/email, locale, campus, canonical asset selections, free-text
 answers, a calendar due date and up to three PDF/PNG/JPEG file metadata entries. It creates a task
 only when the configured private shared project and active actor/assignee memberships are ready.
+The optional top-level `design_language` field accepts `''`, `en`, `es`, or `bilingual`; omission
+and `''` mean not specified. Other values are rejected. Payload version remains `1`.
+Descriptions show Design language immediately after Design assets, using English, Spanish,
+Bilingual (English & Spanish), or Not specified. Bilingual titles include ` — Bilingual` between
+the campus and due date; titles remain capped at 240 characters. Requester `locale` and `campus`
+are independent of the design language.
 Text answers are limited to 20,000 characters each; descriptions over 10,000 retain full text in
 Imported details. Files remain in the originating email; no file download broker is provided.
 
@@ -572,7 +579,7 @@ A custom-domain client should pin all discovered endpoints to the configured HTT
 API redirects, validate the callback state, and clear pending verifiers after success or cancellation.
 Older instances that return 404 for discovery can still be opened in a browser.
 
-### Live workspace refresh
+## Live workspace refresh
 
 The web shell subscribes to `/api/realtime/events` using same-origin server-sent events.
 The endpoint requires a Tasks session and validates Origin (or same-origin Fetch Metadata).
@@ -586,3 +593,14 @@ The Wrangler configuration includes the class registration required for a new bi
 SQLite schema migration is needed. Self-hosted Node uses an in-process hub, so live fan-out spans
 connections to one server process. Multiple Node replicas need a shared broker before live updates
 can span replicas. Slow consumers are disconnected and the browser reconnects automatically.
+
+## Task planning migration window
+
+Migration `0029_task_planning.sql` adds nullable time, timezone, duration and deadline columns.
+The prior application remains compatible with the added columns. The new task API also supports
+ordinary list/detail reads and legacy create/PATCH requests before this migration. It checks the
+actual task columns per operation, without caching absence, so a running Worker observes the
+subsequent migration. Pre-migration responses omit planning fields and the detail editor stays
+hidden. Explicit planning writes return HTTP 503 `planning_migration_required` until the upgrade
+completes; database failures still surface as errors. Apply the migration before enabling planning
+clients. This compatibility applies to 0029, not to every prior authentication or feature migration.

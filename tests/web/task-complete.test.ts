@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaskDetail } from '../../web/src/tasks/TaskDetail';
+
+vi.mock('../../web/src/api/customization', () => ({ useLabels: () => ({ data: [] }) }));
 
 const state = vi.hoisted(() => ({
   canEdit: true,
@@ -14,6 +17,7 @@ const state = vi.hoisted(() => ({
   onClose: vi.fn(),
 }));
 vi.mock('../../web/src/api/queries', () => ({
+  useArchiveTask: () => ({}),
   useBootstrap: () => ({ data: { permissions: ['tasks.comment'] } }),
   useTask: () => ({
     data: {
@@ -34,7 +38,7 @@ vi.mock('../../web/src/api/queries', () => ({
       attachments: [],
       comments: [],
       activity: [],
-      project: { key: 'EX', name: 'Example' },
+      project: { key: 'EX', name: 'Example', workspace: { key: 'EX', name: 'Example' } },
     },
   }),
   useProjects: () => ({ data: [] }),
@@ -63,7 +67,13 @@ describe('task header Complete action', () => {
   });
   function render() {
     act(() =>
-      root.render(createElement(TaskDetail, { taskKey: 'TASK-1', onClose: state.onClose })),
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          createElement(TaskDetail, { taskKey: 'TASK-1', onClose: state.onClose }),
+        ),
+      ),
     );
     return document.querySelector<HTMLButtonElement>('.detail-topbar .button-primary');
   }

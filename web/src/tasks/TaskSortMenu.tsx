@@ -4,6 +4,7 @@ import { type TaskSort, taskSorts } from './sorting';
 
 const labels: Record<TaskSort, string> = {
   smart: 'Smart order',
+  manual: 'Manual order',
   due_asc: 'Due date · Soonest',
   due_desc: 'Due date · Latest',
   created_desc: 'Date added · Newest',

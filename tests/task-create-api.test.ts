@@ -44,12 +44,19 @@ describe('task creation API reliability', () => {
               personal_owner_user_id: null,
             };
           }
+          if (sql.includes("name = 'task_attachments'")) return { ok: 1 };
           // This deliberately simulates the production failure: an immediate, separate
           // post-write read is stale. The endpoint must use the row returned in DB.batch.
           if (sql.includes('FROM tasks t')) return null;
           throw new Error(`Unexpected first() query: ${sql}`);
         }),
         all: vi.fn(async () => {
+          if (sql === 'PRAGMA table_info(tasks)')
+            return {
+              results: ['due_time', 'due_timezone', 'duration_minutes', 'deadline_date'].map(
+                (name) => ({ name }),
+              ),
+            };
           if (sql.includes('FROM permissions p')) {
             return {
               results: [{ permission_key: 'tasks.manage' }, { permission_key: 'tasks.view' }],

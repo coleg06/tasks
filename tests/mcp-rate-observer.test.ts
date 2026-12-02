@@ -59,7 +59,7 @@ const initialize = JSON.stringify({
   },
 });
 
-function mcp(env: Env, token: string) {
+function mcp(env: Env, token: string, body = initialize) {
   return app.request(
     `${testOrigins.development}/mcp`,
     {
@@ -71,9 +71,10 @@ function mcp(env: Env, token: string) {
         Authorization: `Bearer ${token}`,
         [MCP_GATEWAY_HEADER]: gateway,
       },
-      body: initialize,
+      body,
     },
     env,
+    { waitUntil() {}, passThroughOnException() {}, props: {} },
   );
 }
 
@@ -151,6 +152,86 @@ describe('MCP route rate observation', () => {
     expect(statuses).toEqual([200, 200, 200]);
     expect(observedWarnings(warn)).toEqual([
       expect.objectContaining({ kind: 'client_requests', key: 'observe-test', count: 2 }),
+    ]);
+  });
+
+  it('counts a tool call once across its internal API dispatch', async () => {
+    freshWindow();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = environment({
+      TASKS_MCP_RATE_OBSERVE: 'true',
+      TASKS_MCP_RATE_OBSERVE_CLIENT_REQUESTS: '1',
+    });
+    const prepare = vi.spyOn(env.DB, 'prepare');
+    const call = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'task_list', arguments: {} },
+    });
+    const response = await mcp(env, clientToken, call);
+    await response.text(); // Complete the streamed tool dispatch before observing its count.
+    expect(response.status).toBe(200);
+    expect(prepare.mock.calls.some(([query]) => query.includes('principal_type'))).toBe(true);
+    expect(observedWarnings(warn)).toEqual([]);
+    const secondResponse = await mcp(env, clientToken, call);
+    await secondResponse.text();
+    expect(secondResponse.status).toBe(200);
+    expect(observedWarnings(warn)).toEqual([
+      expect.objectContaining({ kind: 'client_requests', count: 2 }),
+    ]);
+  });
+
+  it('still observes direct agent API requests', async () => {
+    freshWindow();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = environment({
+      TASKS_MCP_RATE_OBSERVE: 'true',
+      TASKS_MCP_RATE_OBSERVE_CLIENT_REQUESTS: '1',
+    });
+    const request = () =>
+      app.request(
+        `${testOrigins.development}/api/agent/v1/tasks`,
+        { headers: { Authorization: `Bearer ${clientToken}`, [MCP_GATEWAY_HEADER]: gateway } },
+        env,
+      );
+    await request();
+    expect(observedWarnings(warn)).toEqual([]);
+    await request();
+    expect(observedWarnings(warn)).toEqual([
+      expect.objectContaining({ kind: 'client_requests', count: 2 }),
+    ]);
+  });
+
+  it('does not suppress later external requests using the same environment', async () => {
+    freshWindow();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = environment({
+      TASKS_MCP_RATE_OBSERVE: 'true',
+      TASKS_MCP_RATE_OBSERVE_CLIENT_REQUESTS: '1',
+    });
+    const response = await mcp(env, clientToken);
+    await response.text();
+    expect(response.status).toBe(200);
+    expect(observedWarnings(warn)).toEqual([]);
+
+    await app.request(
+      `${testOrigins.development}/api/agent/v1/tasks`,
+      {
+        headers: {
+          Authorization: `Bearer ${clientToken}`,
+          [MCP_GATEWAY_HEADER]: gateway,
+          'X-MCP-Internal': 'true',
+          'X-MCP-Observed': 'true',
+        },
+      },
+      env,
+    );
+    expect(observedWarnings(warn)).toEqual([
+      expect.objectContaining({ kind: 'client_requests', count: 2 }),
     ]);
   });
 

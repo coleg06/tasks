@@ -3,11 +3,15 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import { useBootstrap, useStopAdminImpersonation } from '../api/queries';
 import { useRealtimeSync } from '../api/useRealtimeSync';
+import { useOfflineSync } from '../offline/useOfflineSync';
 import { QuickAddDialog } from '../tasks/QuickAddDialog';
 import { Sidebar } from './Sidebar';
 
 export function AppShell({ children }: { children: ReactNode }) {
   const bootstrap = useBootstrap();
+  const offline = useOfflineSync(
+    bootstrap.data?.impersonation ? '' : (bootstrap.data?.user?.email ?? ''),
+  );
   const stopImpersonation = useStopAdminImpersonation();
   useRealtimeSync(bootstrap.data?.user?.id);
   const signedIn = Boolean(bootstrap.data?.user);
@@ -148,6 +152,24 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               Return to {bootstrap.data.impersonation.actor.email}
             </button>
+          </div>
+        ) : null}
+        {!offline.online || offline.pending ? (
+          <div className="offline-banner" role="status">
+            {!offline.online
+              ? 'Offline · Saved pages are available'
+              : offline.syncing
+                ? 'Syncing changes…'
+                : 'Changes waiting to sync'}
+            {offline.pending ? ` · ${offline.pending} pending` : ''}
+            {offline.failed ? (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event('offline-retry'))}
+              >
+                Retry sync
+              </button>
+            ) : null}
           </div>
         ) : null}
         {children}

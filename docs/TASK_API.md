@@ -24,7 +24,11 @@ Bodies and responses are JSON. Errors are `{"error": "<code>"}` with an HTTP sta
 | `priority` | enum or null | `high`, `medium`, `low` |
 | `effort` | enum or null | `small`, `medium`, `large` |
 | `assigneeEmail` | string or null | must be an active workspace member |
-| `dueDate` | string or null | `YYYY-MM-DD` |
+| `dueDate` | string or null | Scheduled/do date, `YYYY-MM-DD`; legacy field name retained |
+| `dueTime` | string or null | Optional wall time, `HH:mm` (00:00–23:59) |
+| `dueTimezone` | string or null | Optional IANA timezone; required together with `dueTime` and a scheduled date |
+| `durationMinutes` | integer or null | Optional estimate/time block length, 1–525600 minutes |
+| `deadlineDate` | string or null | Independent hard deadline, `YYYY-MM-DD` |
 | `projectKey` | string | a project you can edit tasks in |
 | `taskTypes` | string[] | up to 20 labels of up to 60 characters |
 
@@ -64,6 +68,9 @@ sets; the CSRF cookie and `Origin` rules are the same.)
 | `POST /api/tasks` | Create. An optional `mutationKey` (UUID) makes the create idempotent. Returns 201 with the task. |
 | `GET /api/tasks/:taskKey` | The task plus `comments`, `activity` (its history), `canEdit` and `canComment` |
 | `PATCH /api/tasks/:taskKey` | Update any subset of the fields above. Send `If-Match: "<version>"` to fail with 409 `version_conflict` (and the current task) when someone else changed it first. Without the header the update applies to the version just read and still cannot overwrite a concurrent write. |
+| `DELETE /api/tasks/:taskKey` | Soft-archive using the existing `archived_at` field; no permanent deletion. Requires project edit access. Returns `{key, version}`. |
+| `POST /api/tasks/:taskKey/restore` | Restore an archived task with project edit access. Returns `{key, version}`. |
+| `POST /api/tasks/bulk` | Apply one action to 1–100 task keys. Each task commits independently; returns `{updated: string[], failed: {key, error}[]}`. |
 | `POST /api/tasks/:taskKey/comments` | `{"body": "..."}`, up to 5,000 characters. `@mentions` of people with access notify them. |
 | `DELETE /api/tasks/:taskKey/comments/:commentId` | Author, or a task manager. 204. |
 | `GET /api/projects`, `POST /api/projects`, `PATCH /api/projects/:projectKey` | List, create and edit projects (`name`, `description`, `visibility` of `workspace` or `private`). Creating and editing need the task-manager role. |
@@ -74,6 +81,26 @@ sets; the CSRF cookie and `Origin` rules are the same.)
 
 A request body of more than 1 MiB (50 MiB plus form overhead for an asset upload) is refused with 413
 before it is read, and a body that is not valid JSON answers 400 `invalid_json`.
+
+Archive and restore accept `If-Match: "<version>"` with the same 400 malformed-header and 409
+stale-version behavior as PATCH. Repeating a transition that is already applied does not increment
+the version or add history. Archived tasks are excluded from ordinary lists and detail reads.
+Transitions write task history and audit records atomically with the change.
+
+Bulk requests have the shape:
+
+```json
+{"taskKeys":["TASK-EXAMPLE"],"action":{"kind":"status","status":"done"},"versions":{"TASK-EXAMPLE":3}}
+```
+
+Actions are `status` (`status`), `priority` (`priority`, nullable), `dueDate` (`dueDate`, nullable),
+`project` (`projectKey`), `archive`, and `restore`. Duplicate task keys are processed once.
+The optional `versions` map provides per-task preconditions; otherwise the request's `If-Match`
+header applies to each task. Authorization and destination-project access are checked per task.
+A failed task remains unchanged; successful tasks are not rolled back when another task fails.
+The web UI offers checkbox and Shift-range selection, a floating action bar, and a six-second
+Undo notification after completion or archive. Undo uses version guards and reports a failure if
+a later edit prevents safe reversal.
 
 ## Agent API
 
@@ -86,6 +113,9 @@ MCP tools call, exposed at `/api/agent/v1`:
 | `POST /api/agent/v1/tasks` | Create; requires `Idempotency-Key` |
 | `GET /api/agent/v1/tasks/:taskKey` | Read |
 | `PATCH /api/agent/v1/tasks/:taskKey` | Update; requires `Idempotency-Key` and `If-Match: "<version>"` (428 if missing) |
+| `DELETE /api/agent/v1/tasks/:taskKey` | Archive; requires `Idempotency-Key` and `If-Match` |
+| `POST /api/agent/v1/tasks/:taskKey/restore` | Restore; requires `Idempotency-Key` and `If-Match` |
+| `POST /api/agent/v1/tasks/bulk` | Bulk action; requires `Idempotency-Key` and a version per task (in `versions` or `If-Match`) |
 | `POST /api/agent/v1/tasks/:taskKey/comments` | Comment; requires `Idempotency-Key` |
 
 Every request carries the gateway secret in `X-Tasks-MCP-Gateway-Token` and a credential token as
@@ -140,6 +170,43 @@ cursors are opaque: return them unchanged. Additive response fields are allowed 
 | 400 | `invalid_idempotency_key` | Agent API write without a valid `Idempotency-Key` |
 | 428 | `if_match_required`, `idempotency_key_required` | Required header missing (`PATCH` without `If-Match` on the agent API; task-service writes without a key) |
 
+## Planning dates and wall times
+
+The application and agent task APIs (including MCP create/update) accept the four optional
+planning fields above. Omitted fields retain their values on PATCH and default to null on create.
+A legacy client can continue sending only `dueDate`. Setting `dueDate: null` clears the scheduled
+time and timezone unless explicitly supplied; setting `dueTime: null` also clears its timezone.
+Supplying a time without a date and zone, or a zone without a time, returns HTTP 400
+`invalid_planning`. Invalid field formats return `invalid_task`. Edits use the existing version,
+idempotency and audit behavior. After migration, list/detail responses include planning values. Before the planning migration,
+these optional response fields are omitted; legacy reads and date-only writes remain available.
+Explicit planning writes return HTTP 503 `planning_migration_required` until the database upgrade
+completes. Genuine database errors are not treated as an unmigrated schema.
+
+A date-only schedule and deadline are floating calendar dates, with no midnight UTC conversion.
+Time plus zone describes a wall time in that task's zone, independent of viewer/account settings.
+There is no stored `dueAt` instant. Spring DST gaps and autumn folds are retained as entered;
+this API does not choose an instant, offset or disambiguation rule. Duration is an integer length,
+not an automatically computed finish timestamp. Date-only rescheduling preserves time and zone.
+A deadline can precede or follow the scheduled date; neither field rewrites the other.
+
+Recurring completion advances the scheduled date atomically with its occurrence count and audit
+event under the existing version guard. It preserves wall time, timezone, duration and deadline.
+After-completion recurrence uses the task timezone when a scheduled time is present, otherwise
+the account timezone (UTC fallback). Clearing the scheduled time or date in the same PATCH
+clears the timezone before choosing that calendar; advancing the date does not restore cleared time.
+DST gaps and folds remain wall-time labels on the next occurrence.
+
+Planning can be edited in the task creation and detail forms on the built-in task backend.
+Portable task records can carry these optional fields for reading, but the task-service mutation
+API and portable web adapters do not support writing them; the web adapter rejects such writes.
+Existing date-based views, sorting and deadline notification jobs continue to use `dueDate`;
+the independent deadline and time are planning information, not new reminders or timed alarms.
+
+Within existing status/priority groups (or a scheduled-date sort), date-only tasks appear
+before timed tasks on the same date. Ordering then compares wall times (`HH:mm`), timezone names and stable task sequence for timed ties. This
+is calendar-label ordering, not cross-zone instant ordering. Portable task-service cursor pages
+retain their sequence order. Task rows display the scheduled time; the time tooltip shows its zone.
 ### Daily planning
 
 The web Inbox captures into your private Personal project. Open a task and change Project to
@@ -159,7 +226,7 @@ During the pre-0025 rollout window, existing preferences still save and calendar
 A request to save a non-UTC timezone returns `503 timezone_migration_pending` until the column
 is available; retry after migration. Only the specific missing timezone column permits fallback;
 other database failures remain errors. Numeric timezone offsets are rejected; named IANA zones
-and runtime-supported named aliases are accepted. Calendar SQL orders by date then task sequence
+and runtime-supported named aliases are accepted. Calendar SQL orders by date, then scheduled wall time/zone when present, then stable task sequence
 and key before applying the cap, so earliest overdue work is included first. The cap notice provides
 project narrowing and search actions; it does not claim to show all matches.
 
@@ -167,3 +234,75 @@ Today and Upcoming use calendar buckets by default in both List and Board layout
 Group by choices remain available and override the default buckets. Due-date facets and board
 date labels use the user's preferred local calendar, matching the agenda. Board creation keeps
 column defaults; Inbox capture still targets the private Personal project.
+
+The planning detail editor captures the task version/revision when the first field is edited.
+Refetches update untouched displayed fields but never silently rebase that draft. Save sends the
+captured concurrency precondition. A 409 retains the draft and displays the latest saved planning
+values after refresh. The user can discard the draft or explicitly prepare a retry against the
+reviewed version; preparing a retry does not write. A further concurrent edit can conflict again.
+Other inline task controls retain their existing behavior.
+## Labels, saved filters and project customization
+
+The session API exposes `GET/POST /api/labels` and `PATCH/DELETE /api/labels/:labelId`.
+Create with `name`, `workspaceKey`, optional `slug`, `color`, and `personal` (default false).
+Workspace labels require task management permission to modify. Personal labels are visible and
+modifiable only by their owner within a workspace they belong to. Task create/patch accepts
+`labelIds` or label slugs in `labels`; a supplied list replaces only caller-visible attachments.
+Unknown, inaccessible or cross-workspace labels are rejected. Deletion removes attachments.
+
+`GET/POST /api/saved-filters` and `PATCH/DELETE /api/saved-filters/:filterKey` are user-scoped.
+Fields are `name`, `query`, optional `color`, `isFavorite`, and `sortOrder`. Queries support `&`, `|`,
+`!`, parentheses, `p1`–`p4`, `today`, `tomorrow`, `overdue`, `no date`, `next 7 days`, `@label`,
+`#project`, `status:value`, `assigned:me`, `assigned:none`, and `assigned:email`. Quote names containing
+operators. AND binds before OR. Invalid syntax returns a character offset; queries are bounded to
+2048 characters and nesting depth 32. Web matching and previews use the loaded task set
+(up to 500 tasks), and date predicates default to UTC calendar dates.
+
+Shared project create/patch accepts `color`, `icon`, and nullable `parentProjectKey`. Parents must
+be accessible, unarchived shared projects in the same workspace; cycles are rejected. Favorite state
+is per user via `POST /api/projects/:projectKey/favorite` with `{ "favorite": true }` (or false).
+Managers archive or restore via `POST /api/projects/:projectKey/archive` with `{ "archived": true }`
+(or false); `GET /api/projects/archived` lists accessible archived shared projects. Personal projects
+cannot be customized or archived. Task data is retained when a project is archived.
+
+The MCP agent API provides the same resources under `/api/agent/v1/`, enforcing credential read/write
+scope and normal task permissions. MCP exposes label and saved-filter CRUD, `project_list`,
+`project_update`, and `task_list.filterQuery`. Saved filters and favorites belong to the authenticated
+principal; shared agent credentials share that principal's saved filters and favorites.
+
+When enabled, the mobile API exposes the same archive, restore and bulk handlers below
+`/api/mobile/v1/tasks`, with mobile authentication, idempotency and version preconditions.
+MCP exposes `task_archive`, `task_restore` (canonical task key and version), and `task_bulk`
+(the bulk request shape plus `idempotencyKey`). All require a write credential.
+
+## Personal reminders and device registrations
+
+Authenticated task readers can manage their own reminders through
+`GET/POST /api/tasks/:taskKey/reminders` and
+`PATCH/DELETE /api/tasks/:taskKey/reminders/:reminderKey`. These routes use the existing
+session and CSRF boundary and recheck live task access. POST accepts either
+`{"kind":"absolute","remindAt":"2026-12-01T15:00:00Z"}` or
+`{"kind":"before_due","offsetMinutes":30}`. PATCH accepts either schedule, a
+`{"snooze":"+15m"}` (`+1h` or `tomorrow`, meaning 24 hours), or `{"dismiss":true}`.
+Before-due reminders follow the task's current due date; date-only deadlines mean midnight UTC.
+A removed due date pauses a before-due reminder until a date is supplied again.
+
+`GET /api/account/reminders/due` returns up to 100 due reminders owned by the current user,
+including delivered reminders until dismissed. Revoked access and inactive users are filtered.
+The shared minute scheduler claims each occurrence atomically before attempting email through
+the existing deadline notification preferences, quotas and delivery pipeline. Delivery status
+means available in the reminder inbox, even if email is disabled, skipped or fails. Claims use
+at-most-once email semantics: a process crash after claim is not replayed. Snoozing creates a new
+occurrence. The browser polls the due feed once per minute.
+
+`GET/POST/DELETE /api/account/push-subscriptions` lists, registers or revokes the current user's
+devices. POST accepts `channel`, `endpoint`, optional `deviceLabel`, and for `web_push` the
+`keys` object containing base64url `p256dh` and `auth`. Web endpoints require HTTPS on the
+standard port, a public DNS hostname, and no credentials or fragment. IP literals and local
+host namespaces are refused. APNs endpoints are 64-character hexadecimal device tokens.
+DELETE accepts `{"subscriptionKey":"..."}`. Listing omits endpoint tokens and keys.
+Registration updates an existing active user/endpoint pair; a revoked endpoint may be registered
+again. This slice stores registrations only: direct Web Push/APNs delivery and provisioning a
+browser service worker or application server key are not enabled. The preferences control can
+register an existing browser push subscription or revoke a stored device. No endpoint is fetched;
+a future delivery implementation must also enforce DNS/address and redirect restrictions at send time.

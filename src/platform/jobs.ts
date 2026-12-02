@@ -3,6 +3,7 @@ import { logApplicationError, pruneOperationalEvents } from '../logging';
 import { sendDeadlineNotifications } from '../notifications/deadlines';
 import { sendEmailDigests } from '../notifications/digests';
 import { retryTaskAlertOutbox } from '../notifications/portal';
+import { dispatchDueTaskReminders } from '../notifications/reminders';
 import { tenantRuntimeAdapters } from '../runtime/tenant-adapters';
 import type { ScheduledJob, ScheduledJobs } from './ports';
 
@@ -11,6 +12,7 @@ import type { ScheduledJob, ScheduledJobs } from './ports';
  * scheduler (src/platform/scheduler.ts) both run exactly these entries.
  */
 export const scheduledJobTable: readonly ScheduledJob<Env>[] = [
+  { name: 'task_reminders', cron: '* * * * *', run: (env) => dispatchDueTaskReminders(env) },
   { name: 'email_digests', cron: '* * * * *', run: (env) => sendEmailDigests(env) },
   {
     name: 'deadline_notifications',

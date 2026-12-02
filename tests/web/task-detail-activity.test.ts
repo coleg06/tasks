@@ -35,6 +35,7 @@ describe('task detail metadata and activity', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
+        if (url.endsWith('/reminders')) return Response.json({ reminders: [] });
         const body = url.startsWith('/api/bootstrap')
           ? {
               authConfigured: true,
@@ -113,6 +114,18 @@ describe('task detail metadata and activity', () => {
                           actor: { name: 'Sam Ortiz', email: 'owner2@example.org' },
                         },
                         {
+                          id: 3,
+                          action: 'recurrence_completed',
+                          changes: {
+                            occurrence: {
+                              before: '2026-09-02',
+                              after: { completedOn: '2026-09-02', nextDueDate: '2026-09-03' },
+                            },
+                          },
+                          createdAt: '2026-09-02T14:00:00Z',
+                          actor: { name: 'Sam Ortiz', email: 'owner2@example.org' },
+                        },
+                        {
                           id: 1,
                           action: 'created',
                           changes: {},
@@ -141,7 +154,9 @@ describe('task detail metadata and activity', () => {
     await settle(() => document.body.textContent?.includes('Created by') ?? false);
 
     expect(document.body.textContent).toContain('Sam Ortiz');
-    expect(document.body.textContent).toContain('Activity2');
+    expect(document.body.textContent).toContain('Activity3');
+    expect(document.body.textContent).toContain('completed an occurrence');
+    expect(document.body.textContent).toContain('next due 2026-09-03');
     expect(document.body.textContent).toContain('Not started');
     expect(document.body.textContent).toContain('In progress');
     expect(document.body.textContent).toContain('owner2@example.org');

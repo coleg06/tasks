@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { SqliteDatabase } from '../platform/sqlite/driver';
 import { pendingMigrations, readMigrations, runMigrations } from '../platform/sqlite/migrate';
-import { rollbackTo110 } from '../platform/sqlite/rollback';
+import { rollbackSliceG, rollbackTo110 } from '../platform/sqlite/rollback';
 import { parsePlatformConfig } from './platform';
 
 /**
@@ -13,6 +13,7 @@ export function migrateSqlite(
   source: NodeJS.ProcessEnv,
   statusOnly = false,
   rollbackBackup?: string,
+  sliceG = false,
 ) {
   const config = parsePlatformConfig(source);
   if (!config) throw new Error('TASKS_DATASTORE=sqlite and TASKS_SQLITE_PATH are required');
@@ -20,7 +21,7 @@ export function migrateSqlite(
   try {
     const migrations = readMigrations(config.migrationsDir);
     if (rollbackBackup !== undefined)
-      return rollbackTo110(database.raw, migrations, rollbackBackup);
+      return (sliceG ? rollbackSliceG : rollbackTo110)(database.raw, migrations, rollbackBackup);
     if (statusOnly) return { pending: pendingMigrations(database.raw, migrations) };
     return runMigrations(database.raw, migrations);
   } finally {
@@ -31,7 +32,8 @@ export function migrateSqlite(
 const invokedPath = process.argv[1];
 if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
   try {
-    const rollback = process.argv.includes('--rollback-to=1.10.0');
+    const sliceG = process.argv.includes('--rollback-slice-g');
+    const rollback = sliceG || process.argv.includes('--rollback-to=1.10.0');
     const backup = process.argv
       .find((arg) => arg.startsWith('--backup='))
       ?.slice('--backup='.length);
@@ -47,6 +49,7 @@ if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
           process.env,
           process.argv.includes('--status'),
           rollback ? backup : undefined,
+          sliceG,
         ),
       ),
     );
