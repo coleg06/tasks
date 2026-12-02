@@ -1,14 +1,26 @@
 import * as Popover from '@radix-ui/react-popover';
-import { Ban, CheckCircle2, Circle, CircleDashed, CircleDot } from 'lucide-react';
+import {
+  Ban,
+  CheckCircle2,
+  Circle,
+  CircleDashed,
+  CircleDot,
+  CircleSlash,
+  Clock,
+} from 'lucide-react';
 import { useState } from 'react';
+import { addLocalDays, localDate } from '../../../shared/local-date';
 import type { Assignee, TaskPriority, TaskStatus } from '../api/types';
 import { statusLabels } from '../api/types';
+import { useTaskCalendar } from '../tasks/useTaskCalendar';
 
 export function StatusGlyph({ status }: { status: TaskStatus }) {
   const className = `status-glyph status-${status}`;
   if (status === 'done') return <CheckCircle2 aria-hidden="true" className={className} />;
   if (status === 'blocked') return <Ban aria-hidden="true" className={className} />;
   if (status === 'in_progress') return <CircleDot aria-hidden="true" className={className} />;
+  if (status === 'review') return <Clock aria-hidden="true" className={className} />;
+  if (status === 'cancelled') return <CircleSlash aria-hidden="true" className={className} />;
   if (status === 'backlog') return <CircleDashed aria-hidden="true" className={className} />;
   return <Circle aria-hidden="true" className={className} />;
 }
@@ -158,10 +170,17 @@ export function AssigneePicker({
   );
 }
 
-function isoDate(offsetDays: number) {
-  const date = new Date();
-  date.setDate(date.getDate() + offsetDays);
-  return date.toISOString().slice(0, 10);
+export function isoDateOffset(offsetDays: number, now: Date = new Date(), timezone = 'UTC') {
+  return addLocalDays(localDate(now, timezone), offsetDays);
+}
+
+function formatShortDate(value: string, now: Date = new Date()) {
+  const date = new Date(`${value}T12:00:00`);
+  const options: Intl.DateTimeFormatOptions =
+    date.getFullYear() === now.getFullYear()
+      ? { month: 'short', day: 'numeric' }
+      : { month: 'short', day: 'numeric', year: 'numeric' };
+  return new Intl.DateTimeFormat(undefined, options).format(date);
 }
 
 export function DuePicker({
@@ -180,7 +199,8 @@ export function DuePicker({
   value: string | null;
 }) {
   const [open, setOpen] = useState(false);
-  const label = value ? formatDue(value) : emptyLabel;
+  const { timezone, now } = useTaskCalendar();
+  const label = value ? formatDue(value, now, timezone) : emptyLabel;
 
   if (disabled) return <span className="property-value is-readonly">{label}</span>;
 
@@ -189,6 +209,10 @@ export function DuePicker({
     setOpen(false);
   }
 
+  const todayIso = isoDateOffset(0, now, timezone);
+  const tomorrowIso = isoDateOffset(1, now, timezone);
+  const nextWeekIso = isoDateOffset(7, now, timezone);
+
   return (
     <Popover.Root onOpenChange={setOpen} open={open}>
       <Popover.Trigger aria-label={ariaLabel} className="property-value" type="button">
@@ -196,14 +220,17 @@ export function DuePicker({
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content align={align} className="menu" sideOffset={4}>
-          <button className="menu-item" onClick={() => choose(isoDate(0))} type="button">
+          <button className="menu-item" onClick={() => choose(todayIso)} type="button">
             <span className="menu-item-label">Today</span>
+            <span className="menu-item-hint">{formatShortDate(todayIso)}</span>
           </button>
-          <button className="menu-item" onClick={() => choose(isoDate(1))} type="button">
+          <button className="menu-item" onClick={() => choose(tomorrowIso)} type="button">
             <span className="menu-item-label">Tomorrow</span>
+            <span className="menu-item-hint">{formatShortDate(tomorrowIso)}</span>
           </button>
-          <button className="menu-item" onClick={() => choose(isoDate(7))} type="button">
+          <button className="menu-item" onClick={() => choose(nextWeekIso)} type="button">
             <span className="menu-item-label">Next week</span>
+            <span className="menu-item-hint">{formatShortDate(nextWeekIso)}</span>
           </button>
           <label className="menu-date">
             <span>Pick a date</span>
@@ -224,10 +251,11 @@ export function DuePicker({
   );
 }
 
-export function formatDue(value: string) {
-  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(
-    new Date(`${value}T12:00:00`),
-  );
+export function formatDue(value: string, now: Date = new Date(), timezone = 'UTC') {
+  if (value === isoDateOffset(0, now, timezone)) return 'Today';
+  if (value === isoDateOffset(1, now, timezone)) return 'Tomorrow';
+  if (value === isoDateOffset(-1, now, timezone)) return 'Yesterday';
+  return formatShortDate(value, now);
 }
 
 export function formatDueLong(value: string) {
@@ -239,7 +267,22 @@ export function formatDueLong(value: string) {
   }).format(new Date(`${value}T12:00:00`));
 }
 
+export type DueTone = 'overdue' | 'today' | 'tomorrow' | 'upcoming' | null;
+
+export function dueTone(
+  dueDate: string | null,
+  status: TaskStatus,
+  now: Date = new Date(),
+  timezone = 'UTC',
+): DueTone {
+  if (!dueDate || status === 'done' || status === 'cancelled') return null;
+  const today = isoDateOffset(0, now, timezone);
+  if (dueDate < today) return 'overdue';
+  if (dueDate === today) return 'today';
+  if (dueDate === isoDateOffset(1, now, timezone)) return 'tomorrow';
+  return 'upcoming';
+}
+
 export function isOverdue(dueDate: string | null, status: TaskStatus) {
-  if (!dueDate || status === 'done' || status === 'cancelled') return false;
-  return dueDate < new Date().toISOString().slice(0, 10);
+  return dueTone(dueDate, status) === 'overdue';
 }

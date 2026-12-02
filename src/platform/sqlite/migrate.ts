@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { historicalNativeSources } from './native-history';
 
 export const MIGRATIONS_TABLE = 'schema_migrations';
 
@@ -89,8 +90,9 @@ function appliedChecksums(db: DatabaseSync) {
 export function pendingMigrations(db: DatabaseSync, migrations: readonly MigrationFile[]) {
   ensureTable(db);
   const applied = appliedChecksums(db);
-  assertNoDrift(applied, migrations);
-  return migrations.filter((migration) => !applied.has(migration.name)).map((m) => m.name);
+  const sources = historicalNativeSources(db, migrations, applied);
+  assertNoDrift(applied, sources);
+  return sources.filter((migration) => !applied.has(migration.name)).map((m) => m.name);
 }
 
 function assertNoDrift(applied: Map<string, string>, migrations: readonly MigrationFile[]) {
@@ -115,11 +117,13 @@ export function runMigrations(
   migrations: readonly MigrationFile[],
 ): MigrationReport {
   ensureTable(db);
-  assertNoDrift(appliedChecksums(db), migrations);
+  const applied = appliedChecksums(db);
+  const sources = historicalNativeSources(db, migrations, applied);
+  assertNoDrift(applied, sources);
   const report: MigrationReport = { applied: [], skipped: [] };
   const restoreForeignKeys = foreignKeysEnabled(db);
   try {
-    for (const migration of migrations) {
+    for (const migration of sources) {
       const { sql, foreignKeys } = splitForeignKeyPragma(migration.sql);
       if (foreignKeys !== null) db.exec(`PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}`);
       db.exec('BEGIN IMMEDIATE');

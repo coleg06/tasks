@@ -1,7 +1,10 @@
-import type { ObjectStore, SqlDatabase } from './platform/ports';
+import type { ObjectStore, RealtimeHub, SqlDatabase } from './platform/ports';
 
 export interface Env {
   ASSETS: Fetcher;
+  REALTIME_HUB?: RealtimeHub;
+  WORKSPACE_HUB?: DurableObjectNamespace<import('./realtime/workspace-hub').WorkspaceHub>;
+
   /**
    * Object storage port (R2 on Cloudflare, filesystem when self-hosted). Declared required for
    * the legacy handlers; portable deployments that configure no store pass `PortableEnv`, and the
@@ -36,6 +39,8 @@ export interface Env {
   TASKS_GATEWAY_ASSERTION_SECRET?: string;
   /** `true`/`false`. Unset: MCP is on only when `TASKS_MCP_CREDENTIALS_JSON` is set. */
   TASKS_MCP_ENABLED?: string;
+  /** Native PKCE clients; opt in explicitly with true on legacy SQL instances. */
+  TASKS_NATIVE_ENABLED?: string;
   /** `gateway-and-token` (default) or `token` (client credential only, chosen explicitly). */
   TASKS_MCP_AUTH_MODE?: string;
   TASKS_MCP_CREDENTIALS_JSON?: string;

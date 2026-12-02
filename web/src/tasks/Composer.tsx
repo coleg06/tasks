@@ -1,6 +1,14 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import {
+  type FocusEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useCreateTask } from '../api/queries';
 import { parseComposerInput } from './composer-input';
+import { useTaskCalendar } from './useTaskCalendar';
 
 export function Composer({
   assignees,
@@ -22,10 +30,12 @@ export function Composer({
     input.current?.focus();
   }, []);
 
-  const parsed = parseComposerInput(value, assignees);
+  const { timezone } = useTaskCalendar();
+  const parsed = parseComposerInput(value, assignees, timezone);
 
-  function submit() {
-    if (!parsed.title) return;
+  function submit(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    if (!parsed.title || createTask.isPending) return;
     createTask.mutate(
       {
         title: parsed.title,
@@ -46,14 +56,15 @@ export function Composer({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      submit();
-    }
     if (event.key === 'Escape') {
       event.preventDefault();
       onClose();
     }
+  }
+
+  function onBlur(event: FocusEvent<HTMLFormElement>) {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    if (!value.trim() && !createTask.isPending) onClose();
   }
 
   const chips = [
@@ -63,13 +74,12 @@ export function Composer({
   ].filter(Boolean) as string[];
 
   return (
-    <div className="task-composer">
+    <form className="task-composer" onBlur={onBlur} onSubmit={submit}>
       <input
         aria-label="New task title"
-        onBlur={() => !value && onClose()}
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={onKeyDown}
-        placeholder="Task name — try !high, >friday, @name"
+        placeholder="Task name — try !p1, >fri, @name"
         ref={input}
         value={value}
       />
@@ -82,6 +92,18 @@ export function Composer({
           ))}
         </span>
       ) : null}
-    </div>
+      <div className="task-composer-actions">
+        <button className="button-quiet" onClick={onClose} type="button">
+          Cancel
+        </button>
+        <button
+          className="button-primary"
+          disabled={!parsed.title || createTask.isPending}
+          type="submit"
+        >
+          {createTask.isPending ? 'Adding…' : 'Add'}
+        </button>
+      </div>
+    </form>
   );
 }

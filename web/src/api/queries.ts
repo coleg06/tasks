@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { rescheduleTasks } from '../tasks/reschedule';
 import { api } from './client';
 import type {
   AccountPreferences,
@@ -63,6 +64,7 @@ export function useUpdateAccountPreferences() {
   return useMutation({
     mutationFn: (preferences: AccountPreferences) => api.updateAccountPreferences(preferences),
     onSuccess: (preferences) => {
+      void client.invalidateQueries({ queryKey: ['tasks'] });
       void client.invalidateQueries({ queryKey: ['email-preferences'] });
       client.setQueryData<Bootstrap>(keys.bootstrap, (bootstrap) =>
         bootstrap?.user
@@ -71,6 +73,7 @@ export function useUpdateAccountPreferences() {
               user: {
                 ...bootstrap.user,
                 task_creation_mode: preferences.taskCreationMode,
+                ...(preferences.timezone ? { timezone: preferences.timezone } : {}),
                 ...(preferences.notificationEmails
                   ? { notification_email_preferences: preferences.notificationEmails }
                   : {}),
@@ -105,10 +108,13 @@ export function useProjects(enabled: boolean) {
   return useQuery({ queryKey: keys.projects, queryFn: api.projects, enabled });
 }
 
-export function useTasks(filters: TaskFilters, enabled: boolean) {
+export function useTasks(filters: TaskFilters, enabled: boolean, pollingPaused = false) {
+  const timezone = useBootstrap().data?.user?.timezone ?? 'UTC';
   return useQuery({
-    queryKey: keys.tasks(filters),
-    queryFn: () => api.tasks(filters),
+    queryKey: [...keys.tasks(filters), timezone],
+    refetchInterval:
+      !pollingPaused && (filters.view === 'today' || filters.view === 'upcoming') ? 30_000 : false,
+    queryFn: () => api.tasks({ ...filters, timezone }),
     enabled,
   });
 }
@@ -684,6 +690,26 @@ export function useUpdateEmailSettings() {
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['email-settings'] });
       void client.invalidateQueries({ queryKey: ['email-preferences'] });
+    },
+  });
+}
+
+/** Batch UI owns one refresh and uses the versions the user actually saw. */
+export function useRescheduleTasks() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ tasks, dueDate }: { tasks: TaskSummary[]; dueDate: string }) =>
+      rescheduleTasks(tasks, dueDate, (task, date) =>
+        api.patchTask(task.key, { dueDate: date }, task),
+      ),
+    onMutate: () => client.cancelQueries({ queryKey: ['tasks'] }),
+    onSettled: (_data, _error, { tasks }) => {
+      const changed = new Set(tasks.map((task) => task.key));
+      return client.invalidateQueries({
+        predicate: (query) =>
+          query.queryKey[0] === 'tasks' ||
+          (query.queryKey[0] === 'task' && changed.has(String(query.queryKey[1]))),
+      });
     },
   });
 }

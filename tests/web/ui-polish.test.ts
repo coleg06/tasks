@@ -1,0 +1,126 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TaskSummary } from '../../web/src/api/types';
+import { TaskRow } from '../../web/src/tasks/TaskRow';
+import { dueTone, formatDue, isoDateOffset } from '../../web/src/ui/fields';
+
+const patchState = vi.hoisted(() => ({
+  mutate: vi.fn(),
+  isPending: false,
+}));
+
+vi.mock('../../web/src/api/queries', () => ({
+  usePatchTask: () => patchState,
+  useBootstrap: () => ({ data: { user: { timezone: 'UTC' } } }),
+}));
+
+function sampleTask(overrides: Partial<TaskSummary> = {}): TaskSummary {
+  return {
+    key: 'TASK-9',
+    reference: 'T-9',
+    seq: 9,
+    title: 'Prepare release checklist',
+    description: '',
+    status: 'in_progress',
+    priority: 'medium',
+    effort: null,
+    dueDate: isoDateOffset(0),
+    completedAt: null,
+    assignee: { name: 'Alex Admin', email: 'admin@example.org' },
+    creator: { name: 'Alex Admin', email: 'admin@example.org', photoUrl: null },
+    taskTypes: [],
+    attachments: [],
+    project: {
+      key: 'OPS',
+      name: 'Operations',
+      workspace: { key: 'EX', name: 'Example Organization' },
+    },
+    createdAt: '2026-08-16T00:00:00Z',
+    updatedAt: '2026-08-17T00:00:00Z',
+    version: 1,
+    ...overrides,
+  };
+}
+
+describe('due date formatting and tones', () => {
+  const anchor = new Date('2026-09-15T12:00:00Z');
+
+  it('formats Today, Tomorrow, and Yesterday relatively', () => {
+    expect(formatDue('2026-09-15', anchor)).toBe('Today');
+    expect(formatDue('2026-09-16', anchor)).toBe('Tomorrow');
+    expect(formatDue('2026-09-14', anchor)).toBe('Yesterday');
+    expect(formatDue('2026-09-20', anchor)).toContain('20');
+  });
+
+  it('classifies due tones and clears them for completed tasks', () => {
+    expect(dueTone('2026-09-14', 'in_progress', anchor)).toBe('overdue');
+    expect(dueTone('2026-09-15', 'in_progress', anchor)).toBe('today');
+    expect(dueTone('2026-09-16', 'in_progress', anchor)).toBe('tomorrow');
+    expect(dueTone('2026-09-22', 'in_progress', anchor)).toBe('upcoming');
+    expect(dueTone('2026-09-14', 'done', anchor)).toBeNull();
+    expect(dueTone('2026-09-14', 'cancelled', anchor)).toBeNull();
+  });
+});
+
+describe('TaskRow inline controls and layout', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    patchState.mutate.mockReset();
+    patchState.isPending = false;
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('renders an interactive priority picker for editable tasks and highlights today due tone', () => {
+    act(() => {
+      root.render(
+        createElement(TaskRow, {
+          canEdit: true,
+          isFocused: false,
+          isOpen: false,
+          onOpen: vi.fn(),
+          task: sampleTask({ dueDate: isoDateOffset(0) }),
+        }),
+      );
+    });
+
+    const priorityTrigger = container.querySelector<HTMLButtonElement>(
+      '.task-row-priority button.property-value',
+    );
+    expect(priorityTrigger).not.toBeNull();
+    expect(priorityTrigger?.getAttribute('aria-label')).toContain('Medium priority');
+    expect(container.querySelector('.task-row-due.is-today')).not.toBeNull();
+    expect(container.querySelector('.task-row-project')?.textContent).toBe('Operations');
+  });
+
+  it('omits the redundant project column when already scoped to a single project', () => {
+    act(() => {
+      root.render(
+        createElement(TaskRow, {
+          canEdit: false,
+          hideProject: true,
+          isFocused: false,
+          isOpen: false,
+          onOpen: vi.fn(),
+          task: sampleTask(),
+        }),
+      );
+    });
+
+    expect(container.querySelector('.task-row.is-project-hidden')).not.toBeNull();
+    expect(container.querySelector('.task-row-project')).toBeNull();
+    expect(container.querySelector('.task-row-priority button.property-value')).toBeNull();
+  });
+});

@@ -12,7 +12,7 @@ import {
   taskUrl,
   type UserNotification,
 } from '../notifications/email';
-import { auditStatement } from '../persistence/d1-audit';
+import { auditChanges, auditStatement } from '../persistence/d1-audit';
 import {
   type D1CommentRow as CommentRow,
   D1TaskReadBackend,
@@ -25,6 +25,7 @@ import {
   D1_TASK_COLUMNS as taskColumns,
 } from '../persistence/d1-task-backend';
 import type { SqlStatement } from '../platform/ports';
+import { publishInvalidation } from '../realtime/api';
 import { isHostedEmail } from '../runtime/identity-config';
 import { projectSettingsPatchSchema, taskMutationSchema, taskPatchSchema } from '../shared/schemas';
 import { sortKey, taskAssignmentNotification, taskKeyForCreation } from './service';
@@ -224,6 +225,7 @@ export async function createProject(context: AppContext) {
     if (isUniqueViolation(error)) return context.json({ error: 'project_key_exists' }, 409);
     throw error;
   }
+  await publishInvalidation(context, 'project', projectKey);
   return context.json({ project: { key: projectKey, name, description, visibility } }, 201);
 }
 
@@ -289,6 +291,7 @@ export async function updateProject(context: AppContext) {
       changes,
     ),
   ]);
+  await publishInvalidation(context, 'project', projectKey);
   return context.json({ project: { key: projectKey, ...next } });
 }
 
@@ -384,6 +387,7 @@ export async function upsertProjectMember(context: AppContext) {
       },
     ),
   ]);
+  await publishInvalidation(context, 'project', context.req.param('projectKey') ?? '');
   return context.json({ member: { email, role } });
 }
 
@@ -581,6 +585,7 @@ export async function createTask(context: AppContext) {
   }
   if (newlyCreated && assignmentNotification)
     scheduleNotifications(context, [assignmentNotification]);
+  if (newlyCreated) await publishInvalidation(context, 'task', taskKey, input.projectKey);
   return context.json({ task: publicTask(createdTask) }, newlyCreated ? 201 : 200);
 }
 
@@ -753,6 +758,7 @@ export async function updateTask(context: AppContext) {
     const detail = await loadTaskDetail(context, identity, taskKey);
     return context.json({ error: 'version_conflict', ...(detail ?? {}) }, 409);
   }
+  await publishInvalidation(context, 'task', taskKey);
   if (assignmentNotification) scheduleNotifications(context, [assignmentNotification]);
   const detail = await loadTaskDetail(context, identity, taskKey);
   return detail ? context.json(detail) : context.json({ error: 'not_found' }, 404);
@@ -835,7 +841,7 @@ export async function createComment(context: AppContext) {
        FROM task_comments WHERE mutation_key = ?`,
     ).bind(
       identity.auditUserId,
-      JSON.stringify({ taskKey: task.task_key }),
+      JSON.stringify(auditChanges(context, { taskKey: task.task_key })),
       requestId,
       mutationKey,
     ),
@@ -857,7 +863,10 @@ export async function createComment(context: AppContext) {
   )
     .bind(mutationKey)
     .first<CommentRow>();
-  if (createdComment) scheduleNotifications(context, notifications);
+  if (createdComment) {
+    await publishInvalidation(context, 'comment', task.task_key);
+    scheduleNotifications(context, notifications);
+  }
   return createdComment
     ? context.json(
         { comment: { ...publicComment(createdComment, identity.user.id), mentions } },
@@ -905,6 +914,7 @@ export async function deleteComment(context: AppContext) {
       true,
     ),
   ]);
+  if (results[0]?.meta.changes) await publishInvalidation(context, 'comment', task.task_key);
   return results[0]?.meta.changes
     ? context.body(null, 204)
     : context.json({ error: 'not_found' }, 404);

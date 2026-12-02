@@ -7,7 +7,8 @@ import { parseCredentialRegistry } from './credentials';
  * `TASKS_MCP_ENABLED`
  *   - `false`: `/mcp` (and the agent API behind it) answers 404, exactly as an absent route.
  *   - `true`: enabled. Missing settings keep it answering 503 `not_configured` and are named by
- *     startup (production, self-hosted) and `/readyz`.
+ *     startup (production, self-hosted) and `/readyz`. In explicit token mode the registry is
+ *     optional: signed-in users can issue personal tokens from the SQL-backed application.
  *   - unset or blank: enabled only when `TASKS_MCP_CREDENTIALS_JSON` is set, so a deployment that
  *     already has credentials is unchanged and a fresh install is off.
  *   - anything else is a configuration error and fails closed.
@@ -64,7 +65,10 @@ export function mcpConfigurationProblems(env: McpSettings): string[] {
   const mode = mcpAuthMode(env);
   if (mode === 'invalid') problems.push('TASKS_MCP_AUTH_MODE');
   if (explicit !== true) return problems;
-  if (!parseCredentialRegistry(env.TASKS_MCP_CREDENTIALS_JSON)) {
+  if (
+    (present(env.TASKS_MCP_CREDENTIALS_JSON) || mode !== 'token') &&
+    !parseCredentialRegistry(env.TASKS_MCP_CREDENTIALS_JSON)
+  ) {
     problems.push('TASKS_MCP_CREDENTIALS_JSON');
   }
   if (mode === 'gateway-and-token' && (env.TASKS_MCP_GATEWAY_SECRET ?? '').length < 32) {

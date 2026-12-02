@@ -1,4 +1,5 @@
 import type { TaskView } from './api/types';
+import { type TaskGrouping, taskGroups } from './tasks/grouping';
 import { type TaskSort, taskSorts } from './tasks/sorting';
 
 export type TasksSearch = {
@@ -12,10 +13,21 @@ export type TasksSearch = {
   priority?: string | undefined;
   due?: string | undefined;
   sort?: TaskSort | undefined;
+  layout?: 'list' | 'board' | undefined;
+  group?: TaskGrouping | undefined;
   hideAgent?: '1' | undefined;
 };
 
-const views: TaskView[] = ['open', 'mine', 'backlog', 'completed', 'all'];
+const views: TaskView[] = [
+  'inbox',
+  'today',
+  'upcoming',
+  'open',
+  'mine',
+  'backlog',
+  'completed',
+  'all',
+];
 
 function text(value: unknown) {
   return typeof value === 'string' && value.trim() ? value : undefined;
@@ -41,6 +53,10 @@ export function validateSearch(search: Record<string, unknown>): TasksSearch {
   const hideAgent = search.hideAgent === '1' ? '1' : undefined;
   return {
     view,
+    ...(search.layout === 'board' ? { layout: 'board' as const } : {}),
+    ...(taskGroups.includes(search.group as TaskGrouping) && search.group !== 'none'
+      ? { group: search.group as TaskGrouping }
+      : {}),
     ...(project ? { project } : {}),
     ...(q ? { q } : {}),
     ...(task ? { task } : {}),
@@ -51,4 +67,16 @@ export function validateSearch(search: Record<string, unknown>): TasksSearch {
     ...(sort ? { sort } : {}),
     ...(hideAgent ? { hideAgent } : {}),
   };
+}
+
+/** Ordinary view changes retain project scope; Inbox owns its personal scope. */
+export function taskViewNavigation(view: TaskView): Partial<TasksSearch> {
+  return { view, task: undefined, ...(view === 'inbox' ? { project: undefined } : {}) };
+}
+
+export function taskProjectNavigation(
+  project: string,
+  currentView: TaskView,
+): Partial<TasksSearch> {
+  return { project, task: undefined, ...(currentView === 'inbox' ? { view: 'all' } : {}) };
 }

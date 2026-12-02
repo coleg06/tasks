@@ -96,6 +96,7 @@ describe('Worker bundle isolation', () => {
           '--target=es2023',
           '--conditions=worker,browser',
           '--external:node:*',
+          '--external:cloudflare:*',
           `--outfile=${outfile}`,
           '--log-level=error',
         ],

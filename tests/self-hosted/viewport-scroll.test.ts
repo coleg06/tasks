@@ -43,4 +43,12 @@ describe('viewport scroll containment', () => {
     expect(scrollingSidebarThumbRule).toMatch(/background-color:\s*var\(--text-subtle\)/);
     expect(accountRule).toMatch(/flex:\s*none/);
   });
+
+  it('provides a mobile navigation drawer and dynamic viewport height for sheets', async () => {
+    const stylesheet = await readFile(stylesheetUrl, 'utf8');
+    expect(stylesheet).toContain('.mobile-shell-bar');
+    expect(stylesheet).toContain('.tasks-sidebar.is-mobile-open');
+    expect(stylesheet).toContain('@media (hover: none)');
+    expect(stylesheet).toContain('.detail-sheet,\n  .task-create-sheet {\n    height: 100dvh;');
+  });
 });

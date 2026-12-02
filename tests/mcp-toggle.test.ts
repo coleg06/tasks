@@ -122,7 +122,7 @@ describe('TASKS_MCP_ENABLED resolution', () => {
     ]);
     expect(
       mcpConfigurationProblems({ TASKS_MCP_ENABLED: 'true', TASKS_MCP_AUTH_MODE: 'token' }),
-    ).toEqual(['TASKS_MCP_CREDENTIALS_JSON']);
+    ).toEqual([]);
     expect(
       mcpConfigurationProblems({
         TASKS_MCP_ENABLED: 'true',

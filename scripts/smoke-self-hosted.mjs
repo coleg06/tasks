@@ -6,8 +6,9 @@
 //   - trusted-upstream sign-in fails closed without its configuration, and with it authenticates
 //     only the configured header, bootstrapping the configured first administrator;
 //   - MCP is off on a fresh install, refuses to start misconfigured, and in token mode (credential
-//     made by the shipped credential command, no gateway secret) a real MCP client initializes,
-//     lists tools, and reads and writes a task.
+//     made by the shipped credential command, no gateway secret) a dependency-free MCP client initializes,
+//     lists tools, and reads and writes a task;
+//   - native discovery requires explicit opt-in; signed-in owners can issue, use and revoke personal MCP tokens.
 // Run after `npm run build`. No secrets are read; every credential below is generated here.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -18,7 +19,18 @@ import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const root = process.cwd();
-const server = resolve(root, 'dist/server.js');
+const imageConfig = process.env.TASKS_IMAGE_SMOKE_CONFIG
+  ? JSON.parse(readFileSync(process.env.TASKS_IMAGE_SMOKE_CONFIG, 'utf8'))
+  : null;
+const imageEnv = Object.fromEntries(
+  (imageConfig?.Env ?? []).map((item) => {
+    const index = item.indexOf('=');
+    return [item.slice(0, index), item.slice(index + 1)];
+  }),
+);
+const launch = imageConfig
+  ? [...imageConfig.Entrypoint, ...imageConfig.Cmd]
+  : [process.execPath, resolve(root, 'dist/server.js')];
 const migrate = resolve(root, 'dist/migrate.js');
 const work = mkdtempSync(join(tmpdir(), 'tasks-smoke-'));
 const failures = [];
@@ -31,13 +43,14 @@ function check(condition, message) {
 function baseEnv(extra = {}) {
   const path = process.env.PATH ?? '';
   return {
-    PATH: path,
+    ...imageEnv,
+    PATH: imageEnv.PATH ?? path,
     ENVIRONMENT: 'production',
     RELEASE_SHA: 'smoke',
     TASKS_DATASTORE: 'sqlite',
-    TASKS_SQLITE_PATH: join(work, 'tasks.db'),
+    TASKS_SQLITE_PATH: imageConfig ? '/data/tasks.db' : join(work, 'tasks.db'),
     TASKS_OBJECT_STORE: 'filesystem',
-    TASKS_OBJECT_STORE_PATH: join(work, 'objects'),
+    TASKS_OBJECT_STORE_PATH: imageConfig ? '/data/objects' : join(work, 'objects'),
     TASKS_MIGRATIONS_DIR: resolve(root, 'migrations'),
     TASKS_SITE_HOST: '127.0.0.1',
     TASKS_SCHEDULER: 'disabled',
@@ -57,13 +70,13 @@ async function freePort() {
 }
 
 function exitsNonZeroQuickly(env) {
-  const result = spawnSync(process.execPath, [server], { env, encoding: 'utf8', timeout: 15_000 });
+  const result = spawnSync(launch[0], launch.slice(1), { env, encoding: 'utf8', timeout: 15_000 });
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
 }
 
 async function start(extra) {
   const port = await freePort();
-  const child = spawn(process.execPath, [server], {
+  const child = spawn(launch[0], launch.slice(1), {
     env: baseEnv({ TASKS_SITE_PORT: String(port), ...extra }),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -93,6 +106,48 @@ async function stop({ child }) {
   child.kill('SIGTERM');
   for (let attempt = 0; attempt < 50 && child.exitCode === null; attempt += 1) await sleep(100);
   if (child.exitCode === null) child.kill('SIGKILL');
+}
+
+function mcpClient(base, token) {
+  let sessionId;
+  let rpcId = 0;
+  async function rpc(method, params = {}, notification = false) {
+    const response = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        authorization: `Bearer ${token}`,
+        'MCP-Protocol-Version': '2025-06-18',
+        ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        ...(!notification ? { id: ++rpcId } : {}),
+        method,
+        params,
+      }),
+    });
+    sessionId = response.headers.get('mcp-session-id') ?? sessionId;
+    if (!response.ok) throw Error(`MCP ${method} failed: ${response.status}`);
+    if (notification) {
+      await response.body?.cancel();
+      return;
+    }
+    const text = await response.text();
+    const payload =
+      text
+        .split('\n')
+        .find((line) => line.startsWith('data:'))
+        ?.slice(5)
+        .trim() ?? text;
+    const message = JSON.parse(payload);
+    if (message.error || message.id !== rpcId)
+      throw Error(`MCP ${method} returned an invalid response`);
+    return message.result;
+  }
+
+  return rpc;
 }
 
 try {
@@ -163,6 +218,8 @@ try {
     );
     const bootstrap = await fetch(`${session.base}/api/bootstrap`);
     check(bootstrap.status === 401, 'the API is closed without a session');
+    const nativeOff = await fetch(`${session.base}/api/native/v1/discovery`);
+    check(nativeOff.status === 404, 'native API discovery is off until explicitly enabled');
     const mcpOff = await fetch(`${session.base}/mcp`, { method: 'POST', body: '{}' });
     check(mcpOff.status === 404, 'a fresh install has MCP off: /mcp answers 404');
     const agentOff = await fetch(`${session.base}/api/agent/v1/tasks`);
@@ -278,7 +335,7 @@ try {
       '--output',
       credentialFile,
     ],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', env: baseEnv() },
   );
   check(credential.status === 0, 'the credential command creates a registry document');
   const registry = readFileSync(credentialFile, 'utf8');
@@ -295,34 +352,151 @@ try {
   try {
     const anonymous = await fetch(`${mcp.base}/mcp`, { method: 'POST', body: '{}' });
     check(anonymous.status === 401, 'token mode: a call without the token is rejected');
-    const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
-    const client = new Client({ name: 'smoke', version: '1.0.0' });
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`${mcp.base}/mcp`), {
-        authProvider: { token: async () => token },
-      }),
+    const rpc = mcpClient(mcp.base, token);
+    const initialized = await rpc('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'smoke', version: '1.0.0' },
+    });
+    check(Boolean(initialized.serverInfo), 'token mode: MCP initializes');
+    await rpc('notifications/initialized', {}, true);
+    const tools = (await rpc('tools/list')).tools.map((tool) => tool.name);
+    check(
+      tools.includes('task_create') && tools.includes('task_get'),
+      'token mode: MCP lists tools',
     );
-    try {
-      const tools = (await client.listTools()).tools.map((tool) => tool.name);
-      check(
-        tools.includes('task_create') && tools.includes('task_get'),
-        'token mode: a real MCP client initializes and lists tools',
-      );
-      const created = await client.callTool({
-        name: 'task_create',
-        arguments: { title: 'Smoke task', idempotencyKey: 'smoke-create-0001' },
-      });
-      const key = created.structuredContent?.task?.key;
-      const fetched = await client.callTool({ name: 'task_get', arguments: { task: key } });
-      check(
-        Boolean(key) && fetched.structuredContent?.task?.title === 'Smoke task',
-        'token mode: a task written through MCP is read back through MCP',
-      );
-    } finally {
-      await client.close();
-    }
+    const created = await rpc('tools/call', {
+      name: 'task_create',
+      arguments: { title: 'Smoke task', idempotencyKey: 'smoke-create-0001' },
+    });
+    const key = created.structuredContent?.task?.key;
+    const fetched = await rpc('tools/call', { name: 'task_get', arguments: { task: key } });
+    check(
+      Boolean(key) && fetched.structuredContent?.task?.title === 'Smoke task',
+      'token mode: a task written through MCP is read back through MCP',
+    );
   } finally {
     await stop(mcp);
+  }
+
+  // 6. Explicit native opt-in + browser self-service personal MCP, no inline registry.
+  const personal = await start({
+    TASKS_AUTH_MODE: 'trusted-upstream',
+    TASKS_TRUSTED_UPSTREAM_EMAIL_HEADER: 'X-Forwarded-Email',
+    TASKS_TRUSTED_UPSTREAM_TRUST: 'proxy-replaces-headers',
+    TASKS_INITIAL_ADMIN_EMAIL: 'admin@example.org',
+    TASKS_NATIVE_ENABLED: 'true',
+    TASKS_MCP_ENABLED: 'true',
+    TASKS_MCP_AUTH_MODE: 'token',
+  });
+  try {
+    const discoveryResponse = await fetch(`${personal.base}/api/native/v1/discovery`);
+    const discovery = await discoveryResponse.json();
+    check(
+      discoveryResponse.status === 200 &&
+        discovery.version === 1 &&
+        discovery.authorizationEndpoint === '/auth/native/authorize' &&
+        discovery.tokenEndpoint === '/api/native/v1/token' &&
+        discovery.apiBase === '/api/native/v1' &&
+        discovery.callbackURI === 'tasksapp://auth/callback' &&
+        discovery.codeChallengeMethod === 'S256',
+      'opt-in native discovery advertises the shipped PKCE contract',
+    );
+    check(
+      (await fetch(`${personal.base}/api/native/v1/me`)).status === 401,
+      'opt-in native API still requires its own bearer',
+    );
+    check(
+      (await fetch(`${personal.base}/api/account/mcp-tokens`)).status === 401,
+      'personal MCP self-service rejects anonymous callers',
+    );
+    const browserHeaders = { 'X-Forwarded-Email': 'admin@example.org' };
+    const bootstrap = await fetch(`${personal.base}/api/bootstrap`, { headers: browserHeaders });
+    check(bootstrap.status === 200, 'synthetic browser identity signs in for token self-service');
+    const csrfCookie = bootstrap.headers
+      .getSetCookie()
+      .find((value) => /^[^=]+_csrf=/.test(value))
+      ?.split(';')[0];
+    if (!csrfCookie) throw Error('self-service bootstrap did not issue a CSRF cookie');
+    const csrf = csrfCookie.slice(csrfCookie.indexOf('=') + 1);
+    const account = (method = 'GET', body, suffix = '') =>
+      fetch(`${personal.base}/api/account/mcp-tokens${suffix}`, {
+        method,
+        headers: {
+          ...browserHeaders,
+          Cookie: csrfCookie,
+          Origin: personal.base,
+          'X-CSRF-Token': csrf,
+          'Content-Type': 'application/json',
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    const rejected = await fetch(`${personal.base}/api/account/mcp-tokens`, {
+      method: 'POST',
+      headers: { ...browserHeaders, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    check(rejected.status === 403, 'personal MCP issuance rejects missing browser CSRF proof');
+    const available = await account();
+    check(
+      available.status === 200 && (await available.json()).usable === true,
+      'personal MCP is usable in explicit token mode without a deployment credential registry',
+    );
+    const issuedResponse = await account('POST', {
+      name: 'Synthetic personal client',
+      scope: 'read_write',
+      expiresInDays: 1,
+    });
+    if (issuedResponse.status !== 201)
+      throw Error(`self-service token issuance failed: ${issuedResponse.status}`);
+    const issued = await issuedResponse.json();
+    check(
+      typeof issued.id === 'string' && /^tasks_pat_[A-Za-z0-9_-]{43}$/.test(issued.token),
+      'the signed-in owner issues a personal MCP credential',
+    );
+    const rpc = mcpClient(personal.base, issued.token);
+    await rpc('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'personal-smoke', version: '1.0.0' },
+    });
+    await rpc('notifications/initialized', {}, true);
+    const tools = (await rpc('tools/list')).tools.map((tool) => tool.name);
+    check(
+      tools.includes('task_create') && tools.includes('task_get'),
+      'self-served personal MCP token initializes and lists tools',
+    );
+    const created = await rpc('tools/call', {
+      name: 'task_create',
+      arguments: { title: 'Personal smoke task', idempotencyKey: 'personal-smoke-create-0001' },
+    });
+    const key = created.structuredContent?.task?.key;
+    const fetched = await rpc('tools/call', { name: 'task_get', arguments: { task: key } });
+    check(
+      Boolean(key) && fetched.structuredContent?.task?.title === 'Personal smoke task',
+      'self-served personal MCP writes and reads a task as its owner',
+    );
+    const listing = await (await account()).text();
+    check(
+      listing.includes(issued.id) && !listing.includes(issued.token),
+      'personal MCP token listing returns metadata without repeating the bearer',
+    );
+    check(
+      (await account('DELETE', undefined, `/${issued.id}`)).status === 204,
+      'the owner revokes the self-served personal MCP token',
+    );
+    const revoked = await fetch(`${personal.base}/mcp`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${issued.token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    check(revoked.status === 401, 'the revoked personal MCP token immediately loses access');
+  } finally {
+    await stop(personal);
   }
 } finally {
   rmSync(work, { recursive: true, force: true });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { validTimeZone } from '../../shared/local-date';
 import { tenantProfile } from '../../shared/tenant-profile';
 
 export const healthSchema = z.object({
@@ -68,6 +69,7 @@ export const emailDeliverySettingsSchema = z.object({
 });
 
 export const accountPreferencesSchema = z.object({
+  timezone: z.string().max(100).refine(validTimeZone, 'Use an IANA timezone').optional(),
   taskCreationMode: taskCreationModeSchema,
   notificationEmails: z
     .object({

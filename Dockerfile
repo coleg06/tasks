@@ -15,7 +15,9 @@ FROM node:24.23.0-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4
 # Both final images execute self-contained bundles with node only. Keep the
 # pinned base, but remove its unused installers and their transitive packages.
 # The build stage and Dockerfile.base still need npm to prepare tenant builds.
+# Refresh the pinned Alpine packages for CVE-2026-140044 (BusyBox).
 RUN apk add --no-cache --upgrade libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 \
+      busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
       /opt/yarn-* \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
@@ -42,6 +44,10 @@ CMD ["node", "dist/mcp/standalone.js"]
 
 FROM node-runtime AS runtime
 
+ARG SOURCE_COMMIT
+LABEL org.opencontainers.image.title="Tasks self-hosted runtime" \
+      org.opencontainers.image.revision=$SOURCE_COMMIT
+
 ENV NODE_ENV=production \
     TASKS_SITE_HOST=0.0.0.0 \
     TASKS_SITE_PORT=8080
@@ -56,7 +62,12 @@ COPY --from=build --chown=node:node /app/web/dist ./web/dist
 # Writable data location for the optional SQLite/filesystem mode (TASKS_DATASTORE=sqlite). Mount a
 # volume here; the rest of the image can run with a read-only root filesystem. Nothing is written
 # here, and no datastore is opened, unless TASKS_DATASTORE is set.
-RUN mkdir -p /data && chown node:node /data
+# Artifact download/copy can preserve permissive runner modes (including 0666 on
+# migrations and copied static assets). Set final product modes explicitly; the
+# exact-image verifier still rejects every group/world-writable product member.
+RUN find /app/dist /app/migrations /app/web/dist -type d -exec chmod 0755 {} + \
+    && find /app/dist /app/migrations /app/web/dist -type f -exec chmod 0644 {} + \
+    && mkdir -p /data && chown node:node /data && chmod 0755 /data
 VOLUME ["/data"]
 
 USER node

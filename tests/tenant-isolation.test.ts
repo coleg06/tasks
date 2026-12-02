@@ -16,6 +16,9 @@ import { tenantRuntimeAdapters as runtimeAdapters } from '../src/runtime/tenant-
 import { effectiveMigrationsDirectory } from './support/migrations';
 import { testOrigins } from './support/origins';
 
+// Node tests exercise the Worker handler; the runtime base class is supplied by workerd.
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+
 // Overlays replace the adapter module and its interface, so address the optional method structurally.
 const tenantRuntimeAdapters = runtimeAdapters as typeof runtimeAdapters & {
   verifyTenantConfigurationFresh: (env: Env) => Promise<boolean>;

@@ -26,6 +26,8 @@
       "bucket_name": "tasks-assets-local"
     }
   ],
+  "durable_objects": { "bindings": [{ "name": "WORKSPACE_HUB", "class_name": "WorkspaceHub" }] },
+  "migrations": [{ "tag": "workspace-hub-v1", "new_sqlite_classes": ["WorkspaceHub"] }],
   "triggers": { "crons": ["* * * * *", "0 13 * * *", "*/5 * * * *"] },
   "observability": { "enabled": true },
   "vars": {

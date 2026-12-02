@@ -157,7 +157,7 @@ export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpT
     'task_list',
     {
       title: `List ${tenantTasks}`,
-      description: `List ${tenantTasks}. Use view=mine for tasks assigned to the shared ${tenantProfile.agent.name} principal.`,
+      description: `List ${tenantTasks}. Use view=mine for tasks assigned to ${tenantProfile.agent.name}.`,
       inputSchema: z.object({
         view: z.enum(['open', 'mine', 'backlog', 'completed', 'all']).default('open'),
         project: z.string().trim().min(1).max(40).optional(),

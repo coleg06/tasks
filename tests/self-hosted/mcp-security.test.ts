@@ -23,11 +23,11 @@ const identity: TasksMcpIdentity = {
   scope: 'read_write',
 };
 
-function fixture(entryPoint: 'worker' | 'worker-callable' | 'standalone') {
+async function fixture(entryPoint: 'worker' | 'worker-callable' | 'standalone') {
   const callApi = vi.fn(async (_path: string, _init?: RequestInit) => Response.json({ tasks: [] }));
   if (entryPoint !== 'standalone') {
     const origin = testOrigins.development;
-    const handler = createTasksMcpHandler({
+    const handler = await createTasksMcpHandler({
       client: { ...identity, role: 'Agent' },
       env: { ENVIRONMENT: 'dev' } as Env,
       request: new Request(`${origin}/mcp`),
@@ -107,7 +107,7 @@ describe.each(['worker', 'worker-callable', 'standalone'] as const)(
   '%s MCP security limits',
   (entryPoint) => {
     it('accepts the body byte boundary and cancels an oversized stream without tool dispatch', async () => {
-      const { origin, fetch, callApi } = fixture(entryPoint);
+      const { origin, fetch, callApi } = await fixture(entryPoint);
       const accepted = await rpc(
         await fetch(request(origin, body().padEnd(MCP_MAX_REQUEST_BODY_SIZE, ' '))),
       );
@@ -130,7 +130,7 @@ describe.each(['worker', 'worker-callable', 'standalone'] as const)(
     });
 
     it('accepts the largest task-create fields without changing the API payload', async () => {
-      const { origin, fetch, callApi } = fixture(entryPoint);
+      const { origin, fetch, callApi } = await fixture(entryPoint);
       const arguments_ = {
         title: 't'.repeat(240),
         description: 'd'.repeat(10_000),
@@ -152,7 +152,7 @@ describe.each(['worker', 'worker-callable', 'standalone'] as const)(
     });
 
     it('rejects an oversized task-type collection without API dispatch', async () => {
-      const { origin, fetch, callApi } = fixture(entryPoint);
+      const { origin, fetch, callApi } = await fixture(entryPoint);
       const result = await rpc(
         await fetch(
           request(
@@ -178,7 +178,7 @@ describe.each(['worker', 'worker-callable', 'standalone'] as const)(
     });
 
     it('bounds array elements and nested object members before tool validation or API calls', async () => {
-      const { origin, fetch, callApi } = fixture(entryPoint);
+      const { origin, fetch, callApi } = await fixture(entryPoint);
       // Two top-level keys plus 254 array elements are exactly the budget.
       const accepted = await rpc(
         await fetch(
@@ -221,14 +221,14 @@ describe.each(['worker', 'worker-callable', 'standalone'] as const)(
     });
 
     it('rejects an overlong JSON-RPC batch without dispatching any tools', async () => {
-      const { origin, fetch, callApi } = fixture(entryPoint);
+      const { origin, fetch, callApi } = await fixture(entryPoint);
       const result = await fetch(request(origin, `[${Array(101).fill(body()).join(',')}]`));
       expect(result.status).toBe(400);
       expect(callApi).not.toHaveBeenCalled();
     });
 
     it('keeps overlapping requests with the same JSON-RPC id isolated and remains usable', async () => {
-      const { origin, fetch, callApi } = fixture(entryPoint);
+      const { origin, fetch, callApi } = await fixture(entryPoint);
       let completeFirst: (response: Response) => void = () => {};
       let startedFirst: () => void = () => {};
       const firstStarted = new Promise<void>((resolve) => {

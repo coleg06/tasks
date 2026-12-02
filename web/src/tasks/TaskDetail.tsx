@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { Check, History, MessageSquare, Trash2, X } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
+import { Check, History, Link2, MessageSquare, Trash2, X } from 'lucide-react';
+import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import {
   useAssignees,
@@ -14,6 +14,7 @@ import {
 import type { TaskActivity, TaskEffort, TaskPriority, TaskStatus } from '../api/types';
 import { effortLabels, priorityLabels, statusLabels, statusOrder } from '../api/types';
 import { AssigneePicker, Avatar, DuePicker, PriorityDot, StatusGlyph } from '../ui/fields';
+import { Markdown } from '../ui/Markdown';
 import { MentionTextarea } from '../ui/MentionTextarea';
 import { PropertyMenu } from '../ui/PropertyMenu';
 import { InlineText } from './InlineText';
@@ -107,6 +108,16 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
   const createComment = useCreateComment(taskKey);
   const deleteComment = useDeleteComment(taskKey);
   const [commentBody, setCommentBody] = useState('');
+  const [editingDescription, setEditingDescription] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    },
+    [],
+  );
 
   const canEdit = detail?.canEdit ?? false;
   const permissions = bootstrap.data?.permissions ?? [];
@@ -122,10 +133,32 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
     patch.mutate({ key: taskKey, patch: next, ...(optimistic ? { optimistic } : {}) });
   }
 
+  function postComment() {
+    if (!commentBody.trim() || createComment.isPending) return;
+    createComment.mutate(commentBody, { onSuccess: () => setCommentBody('') });
+  }
+
   function submitComment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!commentBody.trim()) return;
-    createComment.mutate(commentBody, { onSuccess: () => setCommentBody('') });
+    postComment();
+  }
+
+  function onCommentKeyDown(event: KeyboardEvent<HTMLFormElement>) {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault();
+      postComment();
+    }
+  }
+
+  async function copyTaskLink() {
+    try {
+      await navigator.clipboard?.writeText(window.location.href);
+      setCopied(true);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts; fail quietly.
+    }
   }
 
   return (
@@ -152,10 +185,21 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
                 ? 'Saving…'
                 : patch.isError
                   ? 'Could not save. Try again.'
-                  : patch.isSuccess
-                    ? 'Saved'
-                    : ''}
+                  : copied
+                    ? 'Link copied'
+                    : patch.isSuccess
+                      ? 'Saved'
+                      : ''}
             </span>
+            <button
+              aria-label="Copy task link"
+              className="icon-button"
+              onClick={() => void copyTaskLink()}
+              title="Copy link to task"
+              type="button"
+            >
+              <Link2 aria-hidden="true" />
+            </button>
             {canEdit ? (
               <button
                 className="button-primary"
@@ -327,15 +371,38 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
 
               <section className="detail-section">
                 <h2>Description</h2>
-                <InlineText
-                  ariaLabel="Description"
-                  className="detail-description"
-                  multiline
-                  onCommit={(description) => apply({ description })}
-                  placeholder={canEdit ? 'Add context, links, acceptance criteria…' : '—'}
-                  readOnly={!canEdit}
-                  value={detail.description}
-                />
+                {canEdit ? (
+                  <button
+                    type="button"
+                    className="button-quiet"
+                    onClick={() => setEditingDescription((value) => !value)}
+                  >
+                    {editingDescription ? 'Preview' : 'Edit'}
+                  </button>
+                ) : null}
+                {editingDescription && canEdit ? (
+                  <InlineText
+                    ariaLabel="Description"
+                    className="detail-description"
+                    multiline
+                    onCommit={(description) => apply({ description })}
+                    placeholder="Add context, links, acceptance criteria…"
+                    value={detail.description}
+                  />
+                ) : (
+                  <section aria-label="Description preview">
+                    <Markdown
+                      source={
+                        detail.description ||
+                        (canEdit ? 'Add context, links, acceptance criteria…' : '—')
+                      }
+                      disabled={patch.isPending}
+                      onChecklistChange={
+                        canEdit ? (description) => apply({ description }) : undefined
+                      }
+                    />
+                  </section>
+                )}
               </section>
 
               {detail.content?.plainText || detail.content?.plain_text ? (
@@ -346,6 +413,61 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
                   </pre>
                 </section>
               ) : null}
+
+              <section className="detail-section">
+                <h2>
+                  <MessageSquare aria-hidden="true" /> Comments
+                  <span className="count">{detail.comments.length}</span>
+                </h2>
+
+                {detail.comments.map((comment) => (
+                  <article className="comment" key={comment.id}>
+                    <header>
+                      <strong>{comment.author.name}</strong>
+                      <time dateTime={comment.createdAt}>{timestamp(comment.createdAt)}</time>
+                      {comment.canDelete || permissions.includes('tasks.manage') ? (
+                        <button
+                          aria-label="Delete comment"
+                          className="icon-button"
+                          onClick={() => deleteComment.mutate(comment.id)}
+                          type="button"
+                        >
+                          <Trash2 />
+                        </button>
+                      ) : null}
+                    </header>
+                    <Markdown source={comment.body} />
+                  </article>
+                ))}
+
+                {detail.comments.length === 0 ? (
+                  <p className="detail-empty">No comments yet.</p>
+                ) : null}
+
+                {permissions.includes('tasks.comment') ? (
+                  <form
+                    className="comment-form"
+                    onKeyDown={onCommentKeyDown}
+                    onSubmit={submitComment}
+                  >
+                    <MentionTextarea
+                      onChange={setCommentBody}
+                      people={assignees.data ?? []}
+                      value={commentBody}
+                    />
+                    <div className="comment-form-footer">
+                      <span className="comment-form-hint">⌘/Ctrl + Enter to post</span>
+                      <button
+                        className="button-primary"
+                        disabled={createComment.isPending || !commentBody.trim()}
+                        type="submit"
+                      >
+                        {createComment.isPending ? 'Posting…' : 'Comment'}
+                      </button>
+                    </div>
+                  </form>
+                ) : null}
+              </section>
 
               <section className="detail-section">
                 <h2>
@@ -382,54 +504,6 @@ export function TaskDetail({ onClose, taskKey }: { onClose: () => void; taskKey:
 
                 {detail.activity.length === 0 ? (
                   <p className="detail-empty">No activity recorded yet.</p>
-                ) : null}
-              </section>
-
-              <section className="detail-section">
-                <h2>
-                  <MessageSquare aria-hidden="true" /> Comments
-                  <span className="count">{detail.comments.length}</span>
-                </h2>
-
-                {detail.comments.map((comment) => (
-                  <article className="comment" key={comment.id}>
-                    <header>
-                      <strong>{comment.author.name}</strong>
-                      <time dateTime={comment.createdAt}>{timestamp(comment.createdAt)}</time>
-                      {comment.canDelete || permissions.includes('tasks.manage') ? (
-                        <button
-                          aria-label="Delete comment"
-                          className="icon-button"
-                          onClick={() => deleteComment.mutate(comment.id)}
-                          type="button"
-                        >
-                          <Trash2 />
-                        </button>
-                      ) : null}
-                    </header>
-                    <p>{comment.body}</p>
-                  </article>
-                ))}
-
-                {detail.comments.length === 0 ? (
-                  <p className="detail-empty">No comments yet.</p>
-                ) : null}
-
-                {permissions.includes('tasks.comment') ? (
-                  <form className="comment-form" onSubmit={submitComment}>
-                    <MentionTextarea
-                      onChange={setCommentBody}
-                      people={assignees.data ?? []}
-                      value={commentBody}
-                    />
-                    <button
-                      className="button-primary"
-                      disabled={createComment.isPending || !commentBody.trim()}
-                      type="submit"
-                    >
-                      {createComment.isPending ? 'Posting…' : 'Comment'}
-                    </button>
-                  </form>
                 ) : null}
               </section>
             </div>

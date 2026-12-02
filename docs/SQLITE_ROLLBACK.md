@@ -1,14 +1,14 @@
-# SQLite rollback from 1.11.0 to 1.10.0
+# SQLite rollback to 1.10.0
 
 A plain older image cannot start on the migrated SQLite database: its migration checker
-rejects unknown applied names. Use the **1.11.0 migration bundle** for this offline down-migration.
-It supports exactly migrations through 0022, validates their checksums, and requires a new backup
+rejects unknown applied names. Use the **current migration bundle** for this offline down-migration.
+It supports exactly migrations through 0025 including `0024_native_session_ids.sql`, validates their checksums, and requires a new backup
 file. It refuses unknown later migrations, pending migrations and an existing backup path.
 
 1. Stop all application replicas, schedulers and other writers using this SQLite file. Keep traffic
    stopped until rollback and the old release's schema check succeed. Preserve the exact prior
    image/source and current migrations; do not copy migrations between private and exported builds.
-2. Using the 1.11.0 bundle, the existing deployment-owned datastore/path/migration environment
+2. Using the current bundle, the existing deployment-owned datastore/path/migration environment
    and a new absolute backup path on a protected persistent volume, run:
 
    ```sh
@@ -16,9 +16,9 @@ file. It refuses unknown later migrations, pending migrations and an existing ba
    ```
 
    The command first creates a complete consistent SQLite backup (mode 0600), then transactionally
-   removes only the 0021/0022 feature tables, session revocation trigger, added delivery index and
-   their two migration-history entries. Original users, tasks, comments, delivery records, legacy
-   category flags and all other pre-existing tables/history remain. All new session, email policy,
+   removes the 0021–0024 feature tables, session and credential revocation triggers, added delivery index,
+   the 0025 timezone column and their six migration-history entries. Original users, tasks, comments, delivery records, legacy
+   category flags and all other pre-existing tables/history remain. All new session, MCP/native credential, email policy,
    quota and digest data survives **in the backup**, but is removed from the active database.
    Failure inside the down-migration rolls back its transaction. A backup failure changes no schema.
 3. With the actual 1.10.0 bundle and its own migrations directory, run
@@ -34,6 +34,10 @@ This is a schema-check test, not a claim of a production rollback or live identi
 
 ## Authentication and email conditions
 
+Native credential compatibility accepts only the exact original/revised 0024 historical source and
+validated revised schema; history is never rewritten. The supplementary mapping is dropped before
+the native token table, and both are retained in the mandatory backup.
+
 Old code rejects new session cookies, so users must sign in again. Still-unexpired pre-upgrade
 stateless cookies can become valid again if the unchanged signing secret is restored with old
 code. Wait until all legacy cookies have expired (12 hours after the last old issuer stopped),
@@ -47,7 +51,7 @@ gateway/configuration boundary and verify it is disabled. Do not infer that a pe
 table constrains an older binary. No tenant configuration or credentials are changed by this tool.
 
 Keep the backup offline for retention/recovery; do not replay notifications from it. A later normal
-forward upgrade reapplies 0021/0022 with fresh defaults and empty sessions/quotas/digests, while
+forward upgrade reapplies 0021–0025 with fresh defaults and empty sessions/credentials/quotas/digests and timezone reset to UTC, while
 legacy category opt-outs remain. Do not replay historical events. This resets new email settings
 and quota history; recovery of those settings requires a separately reviewed reconciliation.
 

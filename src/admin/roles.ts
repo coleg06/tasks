@@ -1,6 +1,7 @@
 import { resolveRuntimeFeatures } from '../../shared/runtime-features';
 import { tenantProfile } from '../../shared/tenant-profile';
 import { PLATFORM_ADMIN_PERMISSION, userHasPermission } from '../auth/permissions';
+import { auditOrigin } from '../persistence/d1-audit';
 import type { SqlStatement } from '../platform/ports';
 import { auditStatement, requireTasksSession } from '../tasks/api';
 import {
@@ -314,10 +315,17 @@ export async function deleteAdminRole(context: AppContext) {
              'reason', 'role_deleted',
              'before', json_object('roles', json((
                SELECT json_group_array(role_key) FROM user_roles WHERE user_id = u.id))),
-             'removed', json_array(?), 'added', json_array(?)),
+             'removed', json_array(?), 'added', json_array(?), 'via', json(?)),
            ?
          FROM user_roles ur JOIN users u ON u.id = ur.user_id WHERE ur.role_key = ?`,
-      ).bind(identity.auditUserId, key, replacement.key, requestId, key),
+      ).bind(
+        identity.auditUserId,
+        key,
+        replacement.key,
+        JSON.stringify(auditOrigin(context)),
+        requestId,
+        key,
+      ),
       context.env.DB.prepare(
         `INSERT OR IGNORE INTO user_roles (user_id, role_key, granted_by)
          SELECT user_id, ?, ? FROM user_roles WHERE role_key = ?`,

@@ -8,6 +8,7 @@ import type { Env } from '../env';
 import { mcpConfigurationProblems } from '../mcp/config';
 import { runScheduledJob, scheduledJobs } from '../platform/jobs';
 import { Scheduler } from '../platform/scheduler';
+import { SseHub } from '../realtime/sse-hub';
 import { profileConfigurationProblems } from '../tenancy/configuration';
 import { missingIdentityVariables, openSelfHostedPlatform, parsePlatformConfig } from './platform';
 
@@ -172,6 +173,8 @@ export async function startSelfHostedServer(
     ];
   }
   const env = platform ? ({ ...baseEnv, ...platform.bindings } as Env) : baseEnv;
+  const realtime = new SseHub();
+  env.REALTIME_HUB = realtime;
   const scheduler =
     config?.scheduler === true
       ? new Scheduler<Env>({
@@ -243,6 +246,7 @@ export async function startSelfHostedServer(
     server,
     env,
     async close() {
+      realtime.close();
       await scheduler?.stop();
       await new Promise<void>((resolveClose) => {
         server.close(() => resolveClose());

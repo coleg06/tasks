@@ -1,3 +1,4 @@
+import { addLocalDays, localDate } from '../../../shared/local-date';
 import type {
   TaskComment as PortableTaskComment,
   TaskHistoryEvent as PortableTaskHistoryEvent,
@@ -73,6 +74,9 @@ export class ApiError extends Error {
 }
 
 const messages: Record<string, string> = {
+  mcp_token_limit: 'You have 32 active MCP tokens. Revoke one before creating another.',
+  mcp_not_configured:
+    'MCP is disabled or not configured correctly. Ask your administrator to enable issuance.',
   forbidden: 'You cannot edit this project.',
   invalid_assignee: 'That assignee cannot access this project.',
   personal_project_assignee: 'Personal tasks can only be assigned to you.',
@@ -81,6 +85,8 @@ const messages: Record<string, string> = {
   invalid_project_settings: 'Review the project settings and try again.',
   invalid_task: 'Some of those values were rejected.',
   invalid_account_preferences: 'Review your task and notification preferences.',
+  timezone_migration_pending:
+    'Timezone settings are unavailable during this update. Retry after migration 0025 is applied.',
   invalid_email_preferences: 'Review your email limits and delivery choices.',
   invalid_email_settings: 'Choose an email limit from zero through 1,000.',
   personal_limit_exceeds_platform:
@@ -335,6 +341,7 @@ async function portableAssignees(): Promise<Assignee[]> {
 }
 
 async function portableTasks(filters: {
+  timezone?: string | undefined;
   project?: string | undefined;
   view: TaskView;
   q?: string | undefined;
@@ -345,6 +352,11 @@ async function portableTasks(filters: {
   if (filters.q?.trim()) parameters.set('search', filters.q.trim());
   if (filters.project) {
     parameters.set('project', portableProjectReferences.get(filters.project) ?? filters.project);
+  }
+  if (filters.view === 'inbox') {
+    const inbox = (await portableProjects()).find((project) => project.type === 'personal');
+    if (!inbox || (filters.project && filters.project !== inbox.key)) return [];
+    parameters.set('project', portableProjectReferences.get(inbox.key) ?? inbox.key);
   }
   if (filters.view === 'mine') parameters.set('assignee', 'me');
   if (filters.hideAgent) parameters.set('excludeAssigneeKind', 'agent');
@@ -372,6 +384,13 @@ async function portableTasks(filters: {
     if (!payload.nextCursor) break;
     parameters.set('cursor', payload.nextCursor);
   }
+  const today = localDate(new Date(), filters.timezone ?? 'UTC');
+  if (filters.view === 'today')
+    return tasks.filter((task) => task.dueDate && task.dueDate <= today);
+  if (filters.view === 'upcoming')
+    return tasks.filter(
+      (task) => task.dueDate && task.dueDate >= today && task.dueDate <= addLocalDays(today, 6),
+    );
   return tasks;
 }
 
@@ -418,7 +437,11 @@ async function portableCreateTask(
   return portableTaskSummary(payload.value.task);
 }
 
-async function portablePatchTask(key: string, patch: TaskPatch) {
+async function portablePatchTask(
+  key: string,
+  patch: TaskPatch,
+  expected?: { version: number; revision?: string },
+) {
   if (!portableTaskRevisions.has(key)) await portableTask(key);
   if (patch.projectKey && !portableProjectReferences.has(patch.projectKey))
     await portableProjects();
@@ -455,7 +478,7 @@ async function portablePatchTask(key: string, patch: TaskPatch) {
       : {}),
   };
   if (Object.keys(mutation).length === 0) return portableTask(key);
-  const revision = portableTaskRevisions.get(key);
+  const revision = expected ? expected.revision : portableTaskRevisions.get(key);
   if (!revision) throw new ApiError(428, 'revision_required', 'Reload this task and try again.');
   const payload = await request<{ value: PortableTaskReadResult }>(
     `/api/task-service/v1/tasks/${encodeURIComponent(key)}`,
@@ -521,6 +544,7 @@ export const api = {
       : request<{ projects: Project[] }>('/api/projects').then((payload) => payload.projects),
 
   tasks: (filters: {
+    timezone?: string | undefined;
     project?: string | undefined;
     view: TaskView;
     q?: string | undefined;
@@ -557,11 +581,12 @@ export const api = {
           }),
         }).then((payload) => payload.task),
 
-  patchTask: (key: string, patch: TaskPatch) =>
+  patchTask: (key: string, patch: TaskPatch, expected?: { version: number; revision?: string }) =>
     usesPortableTasks
-      ? portablePatchTask(key, patch)
+      ? portablePatchTask(key, patch, expected)
       : request<{ task: TaskSummary }>(`/api/tasks/${encodeURIComponent(key)}`, {
           method: 'PATCH',
+          ...(expected ? { headers: { 'If-Match': `"${expected.version}"` } } : {}),
           body: JSON.stringify(patch),
         }).then((payload) => payload.task),
 
@@ -920,4 +945,33 @@ export const api = {
       `/api/events/${encodeURIComponent(eventKey)}/comments`,
       { method: 'POST', body: JSON.stringify({ body }) },
     ),
+};
+
+export type PersonalMcpToken = {
+  id: string;
+  name: string;
+  scope: 'read' | 'read_write';
+  created_at: number;
+  expires_at: number;
+  revoked_at: number | null;
+};
+export const personalMcpTokens = {
+  list: () =>
+    request<{ tokens: PersonalMcpToken[]; endpoint: string; usable: boolean }>(
+      '/api/account/mcp-tokens',
+    ),
+  create: (name: string, scope: 'read' | 'read_write', expiresInDays: number) =>
+    request<{ token: string }>('/api/account/mcp-tokens', {
+      method: 'POST',
+      body: JSON.stringify({ name, scope, expiresInDays }),
+    }),
+  revoke: (id: string) =>
+    request<void>(`/api/account/mcp-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+};
+
+export type NativeSession = { id: string; created_at: number; expires_at: number };
+export const nativeSessions = {
+  list: () => request<{ sessions: NativeSession[] }>('/api/account/native-sessions'),
+  revoke: (id: string) =>
+    request<void>(`/api/account/native-sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };

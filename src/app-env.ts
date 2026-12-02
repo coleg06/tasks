@@ -16,6 +16,7 @@ export type TaskAppEnv = {
     taskIdentity?: TaskIdentity;
     mobileAdapter?: boolean;
     mcpClient?: McpClientIdentity;
+    credentialOrigin?: { kind: 'native' | 'mobile_gateway'; id?: string };
     requestId?: string;
   };
 };

@@ -1,3 +1,4 @@
+import { addLocalDays, localDate } from '../../../shared/local-date';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import type { TaskPriority, TaskStatus, TaskSummary } from '../api/types';
 
@@ -30,22 +31,13 @@ export function toggleValue(current: string | undefined, value: string): string 
   return next.length ? next.join(',') : undefined;
 }
 
-function today() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function inDays(days: number) {
-  const date = new Date();
-  date.setDate(date.getDate() + days);
-  return date.toISOString().slice(0, 10);
-}
-
-function matchesDue(task: TaskSummary, filter: string): boolean {
+function matchesDue(task: TaskSummary, filter: string, today: string): boolean {
   if (filter === 'none') return task.dueDate === null;
   if (!task.dueDate) return false;
-  if (filter === 'overdue') return task.status !== 'done' && task.dueDate < today();
-  if (filter === 'today') return task.dueDate === today();
-  if (filter === 'week') return task.dueDate >= today() && task.dueDate <= inDays(7);
+  if (filter === 'overdue')
+    return task.status !== 'done' && task.status !== 'cancelled' && task.dueDate < today;
+  if (filter === 'today') return task.dueDate === today;
+  if (filter === 'week') return task.dueDate >= today && task.dueDate <= addLocalDays(today, 7);
   return true;
 }
 
@@ -59,6 +51,7 @@ export function filterTasks(
   filters: TaskFilterState,
   currentEmail: string | undefined,
   hideAgentTasks = false,
+  today = localDate(),
 ): TaskSummary[] {
   const statuses = parseList(filters.status) as TaskStatus[];
   const priorities = parseList(filters.priority) as TaskPriority[];
@@ -79,7 +72,7 @@ export function filterTasks(
       if (!matched) return false;
     }
 
-    if (filters.due && !matchesDue(task, filters.due)) return false;
+    if (filters.due && !matchesDue(task, filters.due, today)) return false;
     return true;
   });
 }

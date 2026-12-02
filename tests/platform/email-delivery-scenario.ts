@@ -441,6 +441,29 @@ export function describeEmailDelivery(
         (await request('/api/account/email-preferences', 'GET', undefined, false)).status,
       ).toBe(401);
       expect((await request('/api/admin/email-settings')).status).toBe(403);
+      const originalSettings = await env.DB.prepare(
+        'SELECT per_minute FROM email_delivery_settings WHERE id = 1',
+      ).first();
+      const originalAudits = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM audit_events WHERE action = 'platform.email_settings_updated'",
+      ).first();
+      expect((await request('/api/admin/email-settings', 'GET', undefined, false)).status).toBe(
+        403,
+      );
+      expect(
+        (await request('/api/admin/email-settings', 'PATCH', { perMinute: 7 }, false)).status,
+      ).toBe(403);
+      expect((await request('/api/admin/email-settings', 'PATCH', { perMinute: 7 })).status).toBe(
+        403,
+      );
+      expect(
+        await env.DB.prepare('SELECT per_minute FROM email_delivery_settings WHERE id = 1').first(),
+      ).toEqual(originalSettings);
+      expect(
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM audit_events WHERE action = 'platform.email_settings_updated'",
+        ).first(),
+      ).toEqual(originalAudits);
       await run(
         "INSERT INTO user_permissions (user_id, permission_key) VALUES (?, 'platform.admin')",
         userId,
@@ -474,6 +497,7 @@ export function describeEmailDelivery(
         (
           await request('/api/account/preferences', 'PATCH', {
             taskCreationMode: 'quick',
+            timezone: 'Pacific/Auckland',
             emailDelivery: preferences({ hardLimit: 1, assignments: 'hourly' }),
             notificationEmails: {
               assignments: true,
@@ -484,6 +508,19 @@ export function describeEmailDelivery(
           })
         ).status,
       ).toBe(200);
+      expect(
+        await env.DB.prepare('SELECT timezone FROM user_preferences WHERE user_id = ?')
+          .bind(userId)
+          .first(),
+      ).toEqual({ timezone: 'Pacific/Auckland' });
+      expect(
+        (await request('/api/account/preferences', 'PATCH', { taskCreationMode: 'quick' })).status,
+      ).toBe(200);
+      expect(
+        await env.DB.prepare('SELECT timezone FROM user_preferences WHERE user_id = ?')
+          .bind(userId)
+          .first(),
+      ).toEqual({ timezone: 'Pacific/Auckland' });
       expect((await readEmailDeliveryPreferences(env, userId)).assignments).toBe('hourly');
       expect((await readEmailDeliveryPreferences(env, userId)).hardLimit).toBe(1);
       expect(
@@ -493,14 +530,33 @@ export function describeEmailDelivery(
       ).toEqual({ task_creation_mode: 'quick' });
 
       const audit = await env.DB.prepare(
-        "SELECT changes_json FROM audit_events WHERE action = 'platform.email_settings_updated' ORDER BY id DESC LIMIT 1",
-      ).first<{ changes_json: string }>();
-      expect(JSON.parse(audit?.changes_json ?? '{}')).toEqual({ after: { perMinute: 3 } });
+        "SELECT actor_user_id, entity_key, changes_json FROM audit_events WHERE action = 'platform.email_settings_updated' ORDER BY id DESC LIMIT 1",
+      ).first<{ actor_user_id: number; entity_key: string; changes_json: string }>();
+      expect(audit?.actor_user_id).toBe(userId);
+      expect(audit?.entity_key).toBe('email');
+      expect(JSON.parse(audit?.changes_json ?? '{}')).toEqual({
+        after: { perMinute: 3 },
+        via: { kind: 'browser' },
+      });
       await run(
         "DELETE FROM user_permissions WHERE user_id = ? AND permission_key <> 'tasks.view'",
         userId,
       );
       expect((await request('/api/admin/email-settings')).status).toBe(403);
+      const auditsBeforeDeniedWrite = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM audit_events WHERE action = 'platform.email_settings_updated'",
+      ).first();
+      expect((await request('/api/admin/email-settings', 'PATCH', { perMinute: 7 })).status).toBe(
+        403,
+      );
+      expect(
+        await env.DB.prepare('SELECT per_minute FROM email_delivery_settings WHERE id = 1').first(),
+      ).toEqual({ per_minute: 3 });
+      expect(
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM audit_events WHERE action = 'platform.email_settings_updated'",
+        ).first(),
+      ).toEqual(auditsBeforeDeniedWrite);
     });
 
     it.runIf(tenantProfile.capabilities.emailNotifications)(

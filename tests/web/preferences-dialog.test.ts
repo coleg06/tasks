@@ -123,6 +123,7 @@ describe('task preferences dialog', () => {
       ...(tenantProfile.capabilities.emailNotifications ? ['emailDelivery'] : []),
       'notificationAlerts',
       'taskCreationMode',
+      'timezone',
     ]);
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
@@ -205,12 +206,12 @@ describe('task preferences dialog', () => {
   );
 
   it.runIf(channels.length === 0)(
-    'offers only Close when there is nothing to configure',
+    'still offers timezone preferences without task creation or notification channels',
     async () => {
       await mount(false);
-      expect(saveButton()).toBeUndefined();
+      expect(saveButton()?.disabled).toBe(true);
       expect(
-        [...document.body.querySelectorAll('button')].some((b) => b.textContent === 'Close'),
+        [...document.body.querySelectorAll('button')].some((b) => b.textContent === 'Cancel'),
       ).toBe(true);
     },
   );

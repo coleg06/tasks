@@ -6,6 +6,7 @@ import { TaskDetail } from '../../web/src/tasks/TaskDetail';
 
 const state = vi.hoisted(() => ({
   canEdit: true,
+  description: '- [ ] Ship **feature**',
   status: 'in_progress',
   pending: false,
   error: false,
@@ -19,7 +20,7 @@ vi.mock('../../web/src/api/queries', () => ({
       key: 'TASK-1',
       reference: 'T-1',
       title: 'Example',
-      description: '',
+      description: state.description,
       creator: { name: 'Example', email: 'user@example.test', photoUrl: null },
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
@@ -103,6 +104,27 @@ describe('task header Complete action', () => {
       ),
     );
     expect(state.onClose).toHaveBeenCalledOnce();
+  });
+  it('renders description Markdown and saves a clicked checklist without opening the editor', () => {
+    render();
+    expect(document.querySelector('.markdown strong')?.textContent).toBe('feature');
+    const checkbox = document.querySelector<HTMLInputElement>('.markdown input');
+    if (!checkbox) throw new Error('Checklist missing');
+    act(() => checkbox.click());
+    expect(state.mutate).toHaveBeenCalledWith({
+      key: 'TASK-1',
+      patch: { description: '- [x] Ship **feature**' },
+    });
+    expect(document.querySelector('textarea[aria-label="Description"]')).toBeNull();
+  });
+  it('keeps description checklists disabled for readers and pending saves', () => {
+    state.canEdit = false;
+    render();
+    expect(document.querySelector<HTMLInputElement>('.markdown input')?.disabled).toBe(true);
+    state.canEdit = true;
+    state.pending = true;
+    render();
+    expect(document.querySelector<HTMLInputElement>('.markdown input')?.disabled).toBe(true);
   });
   it('respects edit permissions', () => {
     state.canEdit = false;

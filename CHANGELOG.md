@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.13.2
+
+- Patch the shared WebSocket dependency and Alpine BusyBox runtime packages.
+- Add opt-in native client discovery and PKCE sessions, with owner-managed session revocation.
+- Add self-service personal MCP tokens with owner permissions, revocation, and credential audit context.
+- Preserve supported native credential migration histories with additive session identifiers.
+- Add Inbox, Today, and Upcoming views with date-only planning and user-local date handling.
+- Add real-time workspace updates, board views, client grouping, and safe Markdown task content.
+- Add global Quick Add with keyboard capture, natural date/priority/effort parsing, and project/assignee completion.
+- Improve task-list ergonomics, mobile navigation, and responsive task capture.
+- Produce a neutral self-hosted runtime with exact-digest image scans and non-root OCI smoke evidence.
+
 ## 1.13.1
 
 - Patch cross-spawn command argument handling in shared build dependencies.

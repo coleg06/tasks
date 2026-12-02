@@ -1,3 +1,4 @@
+import { localDate } from '../../shared/local-date';
 import type {
   JsonObject,
   JsonValue,
@@ -15,6 +16,7 @@ import type {
   TaskWorkflowState,
 } from '../../shared/task-domain';
 import { tenantProfile } from '../../shared/tenant-profile';
+import { readUserTimezone } from '../account/timezone';
 import type {
   AccessLookupResult,
   TaskAccessContext,
@@ -158,6 +160,7 @@ export type D1TaskApiListQuery = {
 
 type D1TaskRowQuery = TaskListQuery & {
   view?: TaskView;
+  today?: string | undefined;
   sort?: string;
   hideAgentTasks?: boolean;
 };
@@ -639,7 +642,12 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       const batches = await this.db.batch<D1TaskRow>(statements);
       return batches.flatMap(({ results }) => results.map((row) => publicD1Task(row)));
     }
-    const rows = await this.taskRows({ ...query, view: query.view, limit: 500 }, userId);
+    let today: string | undefined;
+    if (query.view === 'today' || query.view === 'upcoming') {
+      const preference = await readUserTimezone(this.db, userId);
+      today = localDate(new Date(), preference.timezone);
+    }
+    const rows = await this.taskRows({ ...query, today, view: query.view, limit: 500 }, userId);
     return rows.map((row) => publicD1Task(row));
   }
 
@@ -793,9 +801,10 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       values.push(tenantProfile.agent.email);
     }
     if (query.view) {
-      const viewFilter = taskViewFilter(query.view);
+      const viewFilter = taskViewFilter(query.view, query.today);
       clauses.push(viewFilter.sql);
       if (viewFilter.assignedToCurrentUser) values.push(userId);
+      if (viewFilter.dates) values.push(...viewFilter.dates);
     } else if (query.statuses) {
       if (query.statuses.length === 0) return null;
       clauses.push(`t.status IN (${query.statuses.map(() => '?').join(', ')})`);
@@ -890,7 +899,12 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
          CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date, t.updated_at DESC`;
     const limit = page?.limit ?? Math.max(1, Math.min(Math.trunc(query.limit ?? 500), 500));
     const queryLimit = page?.lookahead ? limit + 1 : limit;
-    const rowOrder = page ? 't.seq DESC' : (selectedOrder ?? defaultOrder);
+    const calendar = query.view === 'today' || query.view === 'upcoming';
+    const rowOrder = page
+      ? 't.seq DESC'
+      : calendar
+        ? 't.due_date ASC, t.seq ASC, t.task_key ASC'
+        : (selectedOrder ?? defaultOrder);
     return this.db
       .prepare(
         `SELECT ${D1_TASK_COLUMNS}

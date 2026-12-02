@@ -1,19 +1,23 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
-import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useState } from 'react';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import { useAssignees, useCreateTask } from '../api/queries';
-import type { Project, TaskEffort, TaskPriority, TaskStatus } from '../api/types';
+import type { Project, TaskEffort, TaskPatch, TaskPriority, TaskStatus } from '../api/types';
 import { effortLabels, priorityLabels, statusLabels, statusOrder } from '../api/types';
+import { isoDateOffset } from '../ui/fields';
+import { useTaskCalendar } from './useTaskCalendar';
 
 export function TaskCreateSheet({
   initialProjectKey,
+  initialValues,
   onCreated,
   onOpenChange,
   open,
   projects,
 }: {
   initialProjectKey: string;
+  initialValues?: TaskPatch | undefined;
   onCreated: (key: string) => void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -26,6 +30,7 @@ export function TaskCreateSheet({
   );
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const { now, timezone } = useTaskCalendar();
   const [projectKey, setProjectKey] = useState(availableInitialProject);
   const [status, setStatus] = useState<TaskStatus>(statusOrder[0] ?? 'not_started');
   const [priority, setPriority] = useState<TaskPriority | ''>(
@@ -53,17 +58,27 @@ export function TaskCreateSheet({
   }
 
   useEffect(() => {
-    if (!projectKey && availableInitialProject) setProjectKey(availableInitialProject);
-  }, [availableInitialProject, projectKey]);
+    if (open && availableInitialProject) {
+      setProjectKey(initialValues?.projectKey ?? availableInitialProject);
+      setStatus(initialValues?.status ?? statusOrder[0] ?? 'not_started');
+      setPriority(
+        initialValues?.priority ??
+          (tenantProfile.tasks.allowsUnprioritized
+            ? ''
+            : (tenantProfile.tasks.priorities[0] ?? '')),
+      );
+      setAssigneeEmail(initialValues?.assigneeEmail ?? '');
+      setDueDate(initialValues?.dueDate ?? '');
+    }
+  }, [availableInitialProject, initialValues, open]);
 
   function changeProject(nextProjectKey: string) {
     setProjectKey(nextProjectKey);
     setAssigneeEmail('');
   }
 
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!title.trim() || !projectKey) return;
+  function submitTask() {
+    if (!title.trim() || !projectKey || createTask.isPending) return;
     createTask.mutate(
       {
         title: title.trim(),
@@ -86,6 +101,18 @@ export function TaskCreateSheet({
     );
   }
 
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    submitTask();
+  }
+
+  function onFormKeyDown(event: KeyboardEvent<HTMLFormElement>) {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault();
+      submitTask();
+    }
+  }
+
   function changeOpen(nextOpen: boolean) {
     if (!nextOpen && !createTask.isPending) resetForm();
     onOpenChange(nextOpen);
@@ -103,7 +130,7 @@ export function TaskCreateSheet({
             </Dialog.Close>
           </div>
 
-          <form className="task-create-form" onSubmit={submit}>
+          <form className="task-create-form" onKeyDown={onFormKeyDown} onSubmit={submit}>
             <p className="task-create-intro">
               Capture the owner, timing, and importance now so the task is ready to work.
             </p>
@@ -177,14 +204,46 @@ export function TaskCreateSheet({
                 </select>
               </label>
 
-              <label>
-                <span>Due date</span>
-                <input
-                  onChange={(event) => setDueDate(event.target.value)}
-                  type="date"
-                  value={dueDate}
-                />
-              </label>
+              <div className="task-create-field">
+                <label>
+                  <span>Due date</span>
+                  <input
+                    onChange={(event) => setDueDate(event.target.value)}
+                    type="date"
+                    value={dueDate}
+                  />
+                </label>
+                <div className="date-presets">
+                  {(
+                    [
+                      ['Today', 0],
+                      ['Tomorrow', 1],
+                      ['Next week', 7],
+                    ] as const
+                  ).map(([presetLabel, offset]) => {
+                    const presetDate = isoDateOffset(offset, now, timezone);
+                    return (
+                      <button
+                        className={dueDate === presetDate ? 'date-preset is-active' : 'date-preset'}
+                        key={presetLabel}
+                        onClick={() => setDueDate(presetDate)}
+                        type="button"
+                      >
+                        {presetLabel}
+                      </button>
+                    );
+                  })}
+                  {dueDate ? (
+                    <button
+                      className="date-preset is-clear"
+                      onClick={() => setDueDate('')}
+                      type="button"
+                    >
+                      Clear
+                    </button>
+                  ) : null}
+                </div>
+              </div>
 
               <label>
                 <span>Priority</span>

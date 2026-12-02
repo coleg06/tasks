@@ -11,6 +11,9 @@ import {
 } from './account/alerts';
 import { updateAccountPreferences } from './account/api';
 import { registerAccountEmailRoutes } from './account/email';
+import { registerMcpTokenRoutes } from './account/mcp-tokens';
+import { registerNativeSessionRoutes } from './account/native-sessions';
+import { readUserTimezone } from './account/timezone';
 import {
   getAdminOverview,
   impersonateAdminUser,
@@ -113,7 +116,9 @@ import {
   verifyGatewayAssertion,
 } from './mobile/assertion';
 import { withMobileIdempotency } from './mobile/idempotency';
+import { registerNativeClientRoutes } from './mobile/native';
 import { getMyWorkSummary } from './my-work/api';
+import { realtimeEvents } from './realtime/api';
 import { configuredHostedDomain, publicOrigin } from './runtime/identity-config';
 import { tenantRuntimeAdapters } from './runtime/tenant-adapters';
 import { taskServiceApi } from './task-service/api';
@@ -252,6 +257,7 @@ app.use('/api/*', async (context, next) => {
     Boolean(context.req.header(trustedIdentityHeader));
   if (
     context.req.path.startsWith('/api/mobile/v1/') ||
+    context.req.path.startsWith('/api/native/v1/') ||
     ['GET', 'HEAD', 'OPTIONS'].includes(context.req.method.toUpperCase()) ||
     (!hasTrustedUpstreamIdentity && !getCookie(context, SESSION_COOKIE))
   ) {
@@ -323,6 +329,7 @@ if (tenantProfile.capabilities.mobileApi) {
         auditUserId: user.id,
       });
       context.set('mobileAdapter', true);
+      context.set('credentialOrigin', { kind: 'mobile_gateway' });
       await next();
     } catch (error) {
       if (error instanceof GatewayAssertionError) {
@@ -351,9 +358,15 @@ app.use('/api/agent/v1/*', async (context, next) => {
     }
     const user = await context.env.DB.prepare(
       `SELECT id, email, status FROM users
-       WHERE email = ? COLLATE NOCASE AND status = 'active' AND principal_type = 'agent'`,
+       WHERE status = 'active' AND ((? IS NOT NULL AND id = ? AND principal_type = 'human')
+         OR (? IS NULL AND email = ? COLLATE NOCASE AND principal_type = 'agent'))`,
     )
-      .bind(tenantProfile.agent.email)
+      .bind(
+        client.userId ?? null,
+        client.userId ?? null,
+        client.userId ?? null,
+        tenantProfile.agent.email,
+      )
       .first<{ id: number; email: string; status: string }>();
     if (!user) return context.json({ error: 'agent_principal_unavailable' }, 503);
     const permissions = await effectivePermissionKeys(context.env, user.id);
@@ -466,7 +479,7 @@ app.all('/mcp', async (context) => {
       (input, init) => app.request(input, init, context.env, context.executionCtx),
       context.req.raw,
     );
-    const handler = createTasksMcpHandler({
+    const handler = await createTasksMcpHandler({
       client,
       env: context.env,
       request: context.req.raw,
@@ -589,6 +602,8 @@ app.post('/auth/logout', async (context) => {
   return context.redirect('/');
 });
 
+app.get('/api/realtime/events', realtimeEvents);
+
 app.get('/api/bootstrap', async (context) => {
   context.header('Cache-Control', 'no-store');
   if (tenantRuntimeAdapters.browserAuthentication === 'trusted-upstream') {
@@ -657,6 +672,7 @@ app.get('/api/bootstrap', async (context) => {
     }
     // The Worker deploy runs immediately before D1 migrations. Defaulting here
     // keeps bootstrap available during that short additive-migration window.
+    const { timezone } = await readUserTimezone(context.env.DB, Number(session.sub));
     let taskCreationMode: 'guided' | 'quick' = 'guided';
     let notificationEmailPreferences = {
       assignments: true,
@@ -728,6 +744,7 @@ app.get('/api/bootstrap', async (context) => {
         ? {
             ...user,
             task_creation_mode: taskCreationMode,
+            timezone,
             notification_email_preferences: notificationEmailPreferences,
             task_alert_preferences: taskAlertPreferences,
           }
@@ -742,6 +759,9 @@ app.get('/api/bootstrap', async (context) => {
 
 if (tenantProfile.capabilities.portal) app.get('/api/my-work/summary', getMyWorkSummary);
 registerAccountEmailRoutes(app);
+registerMcpTokenRoutes(app);
+registerNativeSessionRoutes(app);
+registerNativeClientRoutes(app);
 registerAdminEmailRoutes(app);
 app.patch('/api/account/preferences', updateAccountPreferences);
 app.get('/api/task-alert-preferences', getTaskAlertPreferences);

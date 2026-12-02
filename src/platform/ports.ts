@@ -66,3 +66,21 @@ export interface ScheduledJobs<Environment> {
   readonly jobs: readonly ScheduledJob<Environment>[];
   forCron(cron: string): readonly ScheduledJob<Environment>[];
 }
+
+/** Privacy-preserving hints only; comment entityKey identifies its parent task. */
+export interface RealtimeInvalidation {
+  scope: 'workspace' | 'project' | 'user';
+  projectKey?: string;
+  userId?: number;
+  entityType: 'task' | 'project' | 'comment';
+  entityKey?: string;
+  updatedAt: string;
+}
+
+export interface RealtimeHub {
+  publish(event: RealtimeInvalidation): Promise<void>;
+  subscribe(
+    request: Request,
+    authorize: (event?: RealtimeInvalidation) => Promise<boolean>,
+  ): Response;
+}

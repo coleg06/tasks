@@ -2,6 +2,7 @@ import { resolveRuntimeFeatures } from '../../shared/runtime-features';
 import { tenantProfile } from '../../shared/tenant-profile';
 import { PLATFORM_ADMIN_PERMISSION, userHasPermission } from '../auth/permissions';
 import type { Env } from '../env';
+import { auditOrigin } from '../persistence/d1-audit';
 import type { SqlStatement } from '../platform/ports';
 import { isHostedEmail } from '../runtime/identity-config';
 import { auditStatement, requireTasksSession } from '../tasks/api';
@@ -548,7 +549,7 @@ async function applyUserChange(
                  WHERE user_id = ? AND permission_key IN (SELECT value FROM json_each(?))
                  ORDER BY permission_key)))`
                  : ''
-}),
+}, 'via', json(?)),
              ?`,
         ).bind(
           identity.auditUserId,
@@ -557,6 +558,7 @@ async function applyUserChange(
           JSON.stringify({ roles: beforeRoles }),
           JSON.stringify({ roles: afterRoles }),
           ...(dropsBaseline ? [target.id, JSON.stringify(BASELINE_PERMISSIONS)] : []),
+          JSON.stringify(auditOrigin(context)),
           requestId,
         ),
       );
@@ -789,10 +791,17 @@ export async function bulkInviteAdminUsers(context: AppContext) {
          actor_user_id, entity_type, entity_key, action, changes_json, request_id
        ) SELECT ?, 'user', u.email, 'user.invited',
          json_object('firstName', u.first_name, 'lastName', u.last_name,
-           'permissions', json(?), 'roles', json(?), 'bulk', 1),
+           'permissions', json(?), 'roles', json(?), 'bulk', 1, 'via', json(?)),
          ?
        FROM users u WHERE u.email IN (SELECT value FROM json_each(?))`,
-    ).bind(identity.auditUserId, JSON.stringify(baseline), rolesJson, requestId, emailsJson),
+    ).bind(
+      identity.auditUserId,
+      JSON.stringify(baseline),
+      rolesJson,
+      JSON.stringify(auditOrigin(context)),
+      requestId,
+      emailsJson,
+    ),
   );
   try {
     await context.env.DB.batch(statements);

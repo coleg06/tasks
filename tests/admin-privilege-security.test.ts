@@ -54,6 +54,10 @@ function environment() {
         return statement;
       },
       async first() {
+        if (sql.includes("principal_type = 'agent'")) {
+          expect(values).toEqual([null, null, null, tenantProfile.agent.email]);
+          return null;
+        }
         if (sql.includes('FROM tenant_configuration')) return matchingTenantConfigurationRow;
         if (sql.includes('FROM users WHERE id = ?')) return users.get(Number(values[0])) ?? null;
         if (sql.includes('is_platform_admin')) {
@@ -396,8 +400,10 @@ legacyOnly('agent API credential scope', () => {
     // Reads and read-write writes continue past the scope gate; the stub database
     // then reports the agent principal as unavailable (503), which proves they were not 403.
     const read = await call('read', 'GET', '/api/agent/v1/tasks');
-    expect(read.status).not.toBe(403);
+    expect(read.status).toBe(503);
+    expect(await read.json()).toEqual({ error: 'agent_principal_unavailable' });
     const write = await call('read_write', 'POST', '/api/agent/v1/tasks');
-    expect(write.status).not.toBe(403);
+    expect(write.status).toBe(503);
+    expect(await write.json()).toEqual({ error: 'agent_principal_unavailable' });
   });
 });

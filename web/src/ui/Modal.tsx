@@ -7,6 +7,8 @@ export function Modal({
   className,
   description,
   onOpenChange,
+  onOpenAutoFocus,
+  onEscapeKeyDown,
   open,
   title,
 }: {
@@ -14,6 +16,8 @@ export function Modal({
   className?: string;
   description?: string;
   onOpenChange: (open: boolean) => void;
+  onOpenAutoFocus?: (event: Event) => void;
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
   open: boolean;
   title: string;
 }) {
@@ -21,7 +25,11 @@ export function Modal({
     <Dialog.Root onOpenChange={onOpenChange} open={open}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-overlay" />
-        <Dialog.Content className={`modal${className ? ` ${className}` : ''}`}>
+        <Dialog.Content
+          onOpenAutoFocus={onOpenAutoFocus}
+          onEscapeKeyDown={(event) => onEscapeKeyDown?.(event)}
+          className={`modal${className ? ` ${className}` : ''}`}
+        >
           <div className="modal-heading">
             <Dialog.Title>{title}</Dialog.Title>
             <Dialog.Close aria-label="Close" className="icon-button" type="button">

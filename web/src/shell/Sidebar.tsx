@@ -16,6 +16,7 @@ import {
   Settings,
   SlidersHorizontal,
   UserRound,
+  X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { releaseLabel } from '../../../shared/release-label';
@@ -27,10 +28,16 @@ import type { TaskView } from '../api/types';
 import { viewLabels } from '../api/types';
 import { CreateProjectDialog } from '../projects/CreateProjectDialog';
 import { mergeSearch, useTasksSearch } from '../router';
+import { taskProjectNavigation, taskViewNavigation } from '../search-params';
+import { McpTokensDialog } from '../tasks/McpTokensDialog';
+import { NativeSessionsDialog } from '../tasks/NativeSessionsDialog';
 import { TaskPreferencesDialog } from '../tasks/TaskPreferencesDialog';
 import { Avatar } from '../ui/fields';
 
 const viewIcons: Record<TaskView, typeof ListTodo> = {
+  inbox: Archive,
+  today: CalendarDays,
+  upcoming: CalendarDays,
   open: ListTodo,
   mine: UserRound,
   backlog: Archive,
@@ -38,11 +45,21 @@ const viewIcons: Record<TaskView, typeof ListTodo> = {
   all: List,
 };
 
-export function Sidebar() {
+export function Sidebar({
+  mobileOpen = false,
+  onQuickAdd,
+  onMobileClose,
+}: {
+  mobileOpen?: boolean;
+  onQuickAdd?: (() => void) | undefined;
+  onMobileClose?: (() => void) | undefined;
+} = {}) {
   const bootstrap = useBootstrap();
   const search = useTasksSearch();
   const matchRoute = useMatchRoute();
   const [createOpen, setCreateOpen] = useState(false);
+  const [nativeOpen, setNativeOpen] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [sidebarScrolling, setSidebarScrolling] = useState(false);
   const signOutForm = useRef<HTMLFormElement>(null);
@@ -96,17 +113,36 @@ export function Sidebar() {
     }, 700);
   };
 
+  const closeMobile = () => onMobileClose?.();
+
   return (
-    <aside className="tasks-sidebar">
+    <aside className={`tasks-sidebar${mobileOpen ? ' is-mobile-open' : ''}`}>
       <div
         className={`tasks-sidebar-top${sidebarScrolling ? ' is-scrolling' : ''}`}
         onScroll={markSidebarScrolling}
       >
-        <div className="tasks-brand">
-          <span>{tenantProfile.organizationName}</span>
-          <strong>{tenantProfile.productName}</strong>
+        <div className="tasks-brand-row">
+          <div className="tasks-brand">
+            <span>{tenantProfile.organizationName}</span>
+            <strong>{tenantProfile.productName}</strong>
+          </div>
+          {onMobileClose ? (
+            <button
+              aria-label="Close navigation"
+              className="icon-button mobile-nav-close"
+              onClick={closeMobile}
+              type="button"
+            >
+              <X aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
 
+        {onQuickAdd ? (
+          <button className="button-primary sidebar-quick-add" onClick={onQuickAdd} type="button">
+            <Plus aria-hidden="true" /> Quick add <kbd>q</kbd>
+          </button>
+        ) : null}
         {showTaskWorkspace ? (
           <nav className="tasks-nav" aria-label="Task views">
             {(Object.keys(viewLabels) as TaskView[]).map((view) => {
@@ -116,7 +152,15 @@ export function Sidebar() {
                   activeOptions={{ exact: true, includeSearch: false }}
                   className={onTasks && search.view === view ? 'is-active' : ''}
                   key={view}
-                  search={mergeSearch({ view, task: undefined })}
+                  title={
+                    view === 'open'
+                      ? tenantProfile.tasks.apiMode === 'portable'
+                        ? 'All unfinished tasks'
+                        : 'In progress and blocked; new tasks are in Backlog'
+                      : undefined
+                  }
+                  onClick={closeMobile}
+                  search={mergeSearch(taskViewNavigation(view))}
                   to="/"
                 >
                   <Icon aria-hidden="true" />
@@ -133,15 +177,30 @@ export function Sidebar() {
               <span>Workspaces</span>
             </div>
             {!canViewTasks ? (
-              <Link activeOptions={{ exact: true }} search={{ view: 'mine' }} to="/">
+              <Link
+                activeOptions={{ exact: true }}
+                onClick={closeMobile}
+                search={{ view: 'mine' }}
+                to="/"
+              >
                 <UserRound aria-hidden="true" /> My Tasks
               </Link>
             ) : null}
-            <Link activeOptions={{ exact: false }} search={{ view: 'open' }} to="/events">
+            <Link
+              activeOptions={{ exact: false }}
+              onClick={closeMobile}
+              search={{ view: 'open' }}
+              to="/events"
+            >
               <CalendarDays aria-hidden="true" /> Events & promotion
             </Link>
             {canViewAnalytics ? (
-              <Link activeOptions={{ exact: true }} search={{ view: 'open' }} to="/analytics">
+              <Link
+                activeOptions={{ exact: true }}
+                onClick={closeMobile}
+                search={{ view: 'open' }}
+                to="/analytics"
+              >
                 <BarChart3 aria-hidden="true" /> Workflow analytics
               </Link>
             ) : null}
@@ -155,7 +214,10 @@ export function Sidebar() {
               {canManage && tenantProfile.tasks.projectAdministration ? (
                 <button
                   aria-label="Create project"
-                  onClick={() => setCreateOpen(true)}
+                  onClick={() => {
+                    closeMobile();
+                    setCreateOpen(true);
+                  }}
                   type="button"
                 >
                   <Plus />
@@ -165,6 +227,7 @@ export function Sidebar() {
 
             <Link
               className={onTasks && !search.project ? 'is-active' : ''}
+              onClick={closeMobile}
               search={mergeSearch({ project: undefined, task: undefined })}
               to="/"
             >
@@ -175,7 +238,8 @@ export function Sidebar() {
               <Link
                 className={onTasks && search.project === project.key ? 'is-active' : ''}
                 key={project.key}
-                search={mergeSearch({ project: project.key, task: undefined })}
+                onClick={closeMobile}
+                search={mergeSearch(taskProjectNavigation(project.key, search.view))}
                 title={
                   project.type === 'personal'
                     ? 'Private to you'
@@ -224,6 +288,18 @@ export function Sidebar() {
                     </span>
                     <span className="menu-item-label">Administration</span>
                   </Link>
+                </DropdownMenu.Item>
+              ) : null}
+              {canViewTasks && tenantProfile.agent.enabled && !bootstrap.data?.impersonation ? (
+                <DropdownMenu.Item className="menu-item" onSelect={() => setMcpOpen(true)}>
+                  MCP tokens
+                </DropdownMenu.Item>
+              ) : null}
+              {canViewTasks &&
+              tenantProfile.tasks.apiMode === 'legacy' &&
+              !bootstrap.data?.impersonation ? (
+                <DropdownMenu.Item className="menu-item" onSelect={() => setNativeOpen(true)}>
+                  App sessions
                 </DropdownMenu.Item>
               ) : null}
               {hasPreferences ? (
@@ -279,6 +355,8 @@ export function Sidebar() {
       {features.projects && tenantProfile.tasks.projectAdministration ? (
         <CreateProjectDialog onOpenChange={setCreateOpen} open={createOpen} />
       ) : null}
+      {nativeOpen ? <NativeSessionsDialog onOpenChange={setNativeOpen} /> : null}
+      {mcpOpen ? <McpTokensDialog open={mcpOpen} onOpenChange={setMcpOpen} /> : null}
       <TaskPreferencesDialog
         onOpenChange={setPreferencesOpen}
         open={preferencesOpen}

@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { tenantProfile } from '../shared/tenant-profile';
 import type { TaskAccessContext } from '../src/core/contracts';
 import type { Env } from '../src/env';
@@ -283,6 +283,147 @@ function seededBackend() {
 }
 
 describe.runIf(tenantProfile.tasks.apiMode === 'legacy')('D1 task read backend', () => {
+  it('uses the user timezone for Today/Upcoming and keeps Inbox private', async () => {
+    const fixture = seededBackend();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-16T01:00:00Z'));
+    try {
+      fixture.database
+        .prepare(
+          "INSERT INTO user_preferences(user_id, task_creation_mode, timezone) VALUES (?, 'guided', 'America/Los_Angeles')",
+        )
+        .run(fixture.reader.id);
+      const query = {
+        view: 'today' as const,
+        search: '',
+        project: '',
+        sort: '',
+        hideAgentTasks: false,
+      };
+      const today = await fixture.backend.listTasksForApi(query, taskAccess(fixture.reader));
+      expect(today.some((task) => task.key === 'TASK-OPEN-HUMAN')).toBe(true);
+      expect(today.every((task) => task.status !== 'done' && task.status !== 'cancelled')).toBe(
+        true,
+      );
+      fixture.database.exec(
+        "UPDATE tasks SET due_date='2026-09-16' WHERE task_key='TASK-OPEN-HUMAN'",
+      );
+      expect(
+        (await fixture.backend.listTasksForApi(query, taskAccess(fixture.reader))).some(
+          (task) => task.key === 'TASK-OPEN-HUMAN',
+        ),
+      ).toBe(false);
+      expect(
+        (
+          await fixture.backend.listTasksForApi(
+            { ...query, view: 'upcoming' },
+            taskAccess(fixture.reader),
+          )
+        ).some((task) => task.key === 'TASK-OPEN-HUMAN'),
+      ).toBe(true);
+      fixture.database.exec(
+        "UPDATE tasks SET due_date='2026-09-22' WHERE task_key='TASK-OPEN-HUMAN'",
+      );
+      expect(
+        (
+          await fixture.backend.listTasksForApi(
+            { ...query, view: 'upcoming' },
+            taskAccess(fixture.reader),
+          )
+        ).some((task) => task.key === 'TASK-OPEN-HUMAN'),
+      ).toBe(false);
+      const personal = fixture.database
+        .prepare('SELECT project_key FROM projects WHERE personal_owner_user_id=?')
+        .get(fixture.reader.id) as { project_key: string };
+      fixture.addTask({
+        key: 'INBOX-ONE',
+        seq: 990,
+        title: 'Private capture',
+        status: 'not_started',
+        project: personal.project_key,
+      });
+      expect(
+        (
+          await fixture.backend.listTasksForApi(
+            { ...query, view: 'inbox' },
+            taskAccess(fixture.reader),
+          )
+        ).map((task) => task.key),
+      ).toEqual(['INBOX-ONE']);
+      expect(
+        await fixture.backend.listTasksForApi(
+          { ...query, view: 'inbox', project: personal.project_key },
+          taskAccess(fixture.owner),
+        ),
+      ).toEqual([]);
+      fixture.database
+        .prepare(
+          "UPDATE tasks SET project_id=(SELECT id FROM projects WHERE project_key=?) WHERE task_key='INBOX-ONE'",
+        )
+        .run(tenantProfile.defaultProjectKey);
+      expect(
+        await fixture.backend.listTasksForApi(
+          { ...query, view: 'inbox' },
+          taskAccess(fixture.reader),
+        ),
+      ).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      fixture.database.close();
+    }
+  });
+
+  it('keeps agenda reads available before 0025 and applies stable date ordering before the 500 cap', async () => {
+    const fixture = seededBackend();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
+    try {
+      fixture.database.exec('ALTER TABLE user_preferences DROP COLUMN timezone');
+      for (let index = 0; index < 505; index++) {
+        fixture.addTask({
+          key: `CAP-${index}`,
+          seq: 2000 + index,
+          title: 'Capped agenda',
+          status: 'backlog',
+        });
+      }
+      fixture.addTask({
+        key: 'OLDEST',
+        seq: 9999,
+        title: 'Oldest unfinished work',
+        status: 'blocked',
+      });
+      fixture.database.exec("UPDATE tasks SET due_date='2020-01-01' WHERE task_key='OLDEST'");
+      const query = {
+        view: 'today' as const,
+        search: '',
+        project: '',
+        sort: 'title_desc',
+        hideAgentTasks: false,
+      };
+      const context = taskAccess(fixture.owner);
+      const tasks = await fixture.backend.listTasksForApi(query, context);
+      expect(tasks).toHaveLength(500);
+      expect(tasks[0]?.key).toBe('OLDEST');
+      const tied = tasks.filter((task) => task.dueDate === '2026-09-15').map((task) => task.seq);
+      expect(tied).toEqual([...tied].sort((left, right) => left - right));
+      expect(await fixture.backend.listTasksForApi(query, context)).toEqual(tasks);
+      fixture.database.exec("UPDATE tasks SET due_date='2026-12-02' WHERE task_key='OLDEST'");
+      expect(
+        (await fixture.backend.listTasksForApi({ ...query, view: 'upcoming' }, context)).map(
+          (task) => task.key,
+        ),
+      ).toEqual(['OLDEST']);
+      fixture.database.exec('DROP TABLE user_preferences');
+      await expect(fixture.backend.listTasksForApi(query, context)).rejects.toThrow(
+        'no such table',
+      );
+    } finally {
+      vi.useRealTimers();
+      fixture.database.close();
+    }
+  });
+
   it('characterizes saved views, escaped search, and Hide Agent behavior in SQLite', async () => {
     const fixture = seededBackend();
     try {

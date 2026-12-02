@@ -1,5 +1,6 @@
-import { EyeOff, ListTodo, Plus, Search, Settings } from 'lucide-react';
+import { Command, EyeOff, Keyboard, ListTodo, Plus, Search, Settings, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { addLocalDays } from '../../../shared/local-date';
 import { defaultRuntimeFeatures } from '../../../shared/runtime-features';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import {
@@ -8,9 +9,10 @@ import {
   useBootstrap,
   usePatchTask,
   useProjects,
+  useRescheduleTasks,
   useTasks,
 } from '../api/queries';
-import type { TaskStatus } from '../api/types';
+import type { TaskPatch, TaskStatus, TaskSummary } from '../api/types';
 import { statusOrder, viewLabels } from '../api/types';
 import { AssignedEventWork } from '../events/AssignedEventWork';
 import { useHotkeys } from '../hooks/useHotkeys';
@@ -18,15 +20,31 @@ import { ProjectSettingsDialog } from '../projects/ProjectSettingsDialog';
 import { useTasksSearch, useUpdateSearch } from '../router';
 import { CommandPalette } from '../tasks/CommandPalette';
 import { Composer } from '../tasks/Composer';
-import { filterTasks } from '../tasks/filters';
+import { activeFilterCount, filterTasks } from '../tasks/filters';
+import { type TaskGrouping, taskGroups, taskViewGroups } from '../tasks/grouping';
+import { ownOverdueTasks } from '../tasks/reschedule';
 import { sortTasks } from '../tasks/sorting';
+import { TaskBoard } from '../tasks/TaskBoard';
 import { TaskCreateSheet } from '../tasks/TaskCreateSheet';
 import { TaskDetail } from '../tasks/TaskDetail';
 import { AddFilterMenu, TaskFilterChips } from '../tasks/TaskFilterBar';
 import { TaskRow } from '../tasks/TaskRow';
 import { TaskSortMenu } from '../tasks/TaskSortMenu';
+import { useTaskCalendar } from '../tasks/useTaskCalendar';
+import { Modal } from '../ui/Modal';
 
 const skeletonRows = Array.from({ length: 8 }, (_, index) => `skeleton-${index}`);
+
+const shortcutRows = [
+  { keys: ['⌘K'], description: 'Open command palette & search' },
+  { keys: ['c'], description: 'Create a new task' },
+  { keys: ['/'], description: 'Focus list search' },
+  { keys: ['j', 'k'], description: 'Move focus down or up the list' },
+  { keys: ['Enter'], description: 'Open focused task' },
+  { keys: ['1–5'], description: 'Change status of focused or open task' },
+  { keys: ['Esc'], description: 'Close open sheet or composer' },
+  { keys: ['?'], description: 'Show keyboard shortcuts' },
+];
 
 export function TasksPage() {
   const search = useTasksSearch();
@@ -47,13 +65,24 @@ export function TasksPage() {
     search.hideAgent === '1';
   const projects = useProjects(canViewTasks);
   const patch = usePatchTask();
+  const { today, now, timezone } = useTaskCalendar(true);
+  const reschedule = useRescheduleTasks();
+  const rescheduling = reschedule.isPending;
+  const [rescheduleResult, setRescheduleResult] = useState('');
 
   const [draftQuery, setDraftQuery] = useState(search.q ?? '');
   const [quickComposerOpen, setQuickComposerOpen] = useState(false);
+  const [creationDefaults, setCreationDefaults] = useState<TaskPatch>();
   const [guidedCreateOpen, setGuidedCreateOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusIndex, setFocusIndex] = useState(0);
+
+  // Keep the search field aligned when URL navigation (back/forward or clear) updates `q`.
+  useEffect(() => {
+    setDraftQuery(search.q ?? '');
+  }, [search.q]);
 
   // Debounce the search box into the URL so history stays usable.
   // biome-ignore lint/correctness/useExhaustiveDependencies: must fire on the typed value only; including search.q or updateSearch would re-arm the timer from the navigation it just caused.
@@ -75,7 +104,7 @@ export function TasksPage() {
     [effectiveView, hideAgentTasks, search.project, search.q, search.sort],
   );
 
-  const tasks = useTasks(queryFilters, canViewTasks);
+  const tasks = useTasks(queryFilters, canViewTasks, rescheduling);
   const assignedEventWork = useAssignedEventWorkItems(
     { ...(search.q ? { q: search.q } : {}) },
     canViewEvents && effectiveView === 'mine',
@@ -91,11 +120,16 @@ export function TasksPage() {
   const editableProjects = (projects.data ?? []).filter(
     (project) => canManage || ['owner', 'admin', 'editor'].includes(project.role),
   );
-  const composerProject = activeProject?.key ?? editableProjects[0]?.key;
+  const composerProject =
+    effectiveView === 'inbox'
+      ? editableProjects.find((project) => project.type === 'personal')?.key
+      : (editableProjects.find((project) => project.key === activeProject?.key)?.key ??
+        editableProjects[0]?.key);
   const taskCreationMode = bootstrap.data?.user?.task_creation_mode ?? 'guided';
 
   function openTaskCreation() {
     if (!composerProject) return;
+    setCreationDefaults(undefined);
     if (taskCreationMode === 'quick') setQuickComposerOpen(true);
     else setGuidedCreateOpen(true);
   }
@@ -115,18 +149,40 @@ export function TasksPage() {
   );
 
   const filteredRows = useMemo(
-    () => filterTasks(tasks.data ?? [], filters, currentEmail, hideAgentTasks),
-    [currentEmail, filters, hideAgentTasks, tasks.data],
+    () => filterTasks(tasks.data ?? [], filters, currentEmail, hideAgentTasks, today),
+    [currentEmail, filters, hideAgentTasks, tasks.data, today],
   );
   const rows = useMemo(
     () => sortTasks(filteredRows, search.sort ?? 'smart'),
     [filteredRows, search.sort],
   );
 
+  const groups = taskViewGroups(rows, effectiveView, search.group, search.layout, {
+    projects: projects.data ?? [],
+    assignees: assignees.data ?? [],
+    today,
+  });
+  const canEditTask = (task: TaskSummary) =>
+    canManage || editableProjects.some((project) => project.key === task.project.key);
+  const canUseGroup = (group: (typeof groups)[number]) =>
+    !group.patch.projectKey ||
+    editableProjects.some((project) => project.key === group.patch.projectKey);
+
   useEffect(() => {
     setFocusIndex((current) => Math.min(current, Math.max(rows.length - 1, 0)));
   }, [rows.length]);
 
+  const overdue = ownOverdueTasks(rows, currentEmail, today).filter(canEditTask);
+  async function rescheduleOverdue(days: number) {
+    setRescheduleResult('');
+    const result = await reschedule.mutateAsync({
+      tasks: overdue,
+      dueDate: addLocalDays(today, days),
+    });
+    setRescheduleResult(
+      `${result.succeeded} rescheduled. ${result.errors.map((error) => `${error.key}: ${error.message}`).join('; ')}`,
+    );
+  }
   const focused = rows[focusIndex];
 
   useHotkeys([
@@ -143,6 +199,7 @@ export function TasksPage() {
     },
     { key: 'c', run: openTaskCreation },
     { key: '/', run: () => document.getElementById('task-search')?.focus() },
+    { key: '?', run: () => setShortcutsOpen((current) => !current) },
     ...statusOrder.map((status, position) => ({
       key: String(position + 1),
       run: () => {
@@ -159,6 +216,19 @@ export function TasksPage() {
       : viewLabels[search.view];
   const eventRows = assignedEventWork.data ?? [];
   const total = (tasks.data?.length ?? 0) + eventRows.length;
+  const hasFilters = activeFilterCount(filters) > 0 || Boolean(search.q) || hideAgentTasks;
+
+  function clearAllFilters() {
+    setDraftQuery('');
+    updateSearch({
+      q: undefined,
+      status: undefined,
+      assignee: undefined,
+      priority: undefined,
+      due: undefined,
+      hideAgent: undefined,
+    });
+  }
 
   return (
     <>
@@ -173,6 +243,31 @@ export function TasksPage() {
         </div>
 
         <div className="tasks-topbar-actions">
+          {canViewTasks ? (
+            <>
+              <button
+                aria-label="Open command palette"
+                className="button-quiet tasks-palette-trigger"
+                onClick={() => setPaletteOpen(true)}
+                title="Jump to task, view, or project (⌘K)"
+                type="button"
+              >
+                <Command aria-hidden="true" />
+                <span>Jump</span>
+                <kbd>⌘K</kbd>
+              </button>
+              <button
+                aria-label="Keyboard shortcuts"
+                className="icon-button tasks-shortcuts-trigger"
+                onClick={() => setShortcutsOpen(true)}
+                title="Keyboard shortcuts (?)"
+                type="button"
+              >
+                <Keyboard aria-hidden="true" />
+              </button>
+            </>
+          ) : null}
+
           {canConfigureProject ? (
             <button className="button-quiet" onClick={() => setSettingsOpen(true)} type="button">
               <Settings aria-hidden="true" /> Project settings
@@ -199,6 +294,19 @@ export function TasksPage() {
               type="search"
               value={draftQuery}
             />
+            {draftQuery ? (
+              <button
+                aria-label="Clear search"
+                className="tasks-search-clear"
+                onClick={() => {
+                  setDraftQuery('');
+                  updateSearch({ q: undefined });
+                }}
+                type="button"
+              >
+                <X aria-hidden="true" />
+              </button>
+            ) : null}
           </label>
 
           {canViewTasks ? (
@@ -208,6 +316,47 @@ export function TasksPage() {
                 filters={filters}
                 onChange={(patchFilters) => updateSearch(patchFilters)}
               />
+              <fieldset className="task-view-options" aria-label="View options">
+                {(['list', 'board'] as const).map((layout) => (
+                  <button
+                    type="button"
+                    key={layout}
+                    className="button-quiet"
+                    aria-pressed={(search.layout ?? 'list') === layout}
+                    onClick={() => updateSearch({ layout: layout === 'list' ? undefined : layout })}
+                  >
+                    {layout === 'list' ? 'List' : 'Board'}
+                  </button>
+                ))}
+                <label>
+                  Group by{' '}
+                  <select
+                    aria-label="Group by"
+                    value={search.group ?? 'none'}
+                    onChange={(event) =>
+                      updateSearch({
+                        group:
+                          event.target.value === 'none'
+                            ? undefined
+                            : (event.target.value as TaskGrouping),
+                      })
+                    }
+                  >
+                    {taskGroups.map((group) => (
+                      <option key={group} value={group}>
+                        {group === 'none' &&
+                        (effectiveView === 'today' || effectiveView === 'upcoming')
+                          ? 'Agenda (default)'
+                          : group === 'none' && search.layout === 'board'
+                            ? 'Status (default)'
+                            : group === 'due'
+                              ? 'Due date'
+                              : group[0]?.toUpperCase() + group.slice(1)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </fieldset>
               <TaskSortMenu
                 onChange={(sort) => updateSearch({ sort: sort === 'smart' ? undefined : sort })}
                 value={search.sort ?? 'smart'}
@@ -248,6 +397,59 @@ export function TasksPage() {
       </div>
 
       <section className="tasks-list">
+        {effectiveView === 'today' && overdue.length > 0 ? (
+          <fieldset
+            className="tasks-list-toolbar"
+            aria-label="Reschedule your visible editable overdue tasks"
+          >
+            <span>Reschedule my overdue tasks ({overdue.length})</span>
+            {(
+              [
+                ['Today', 0],
+                ['Tomorrow', 1],
+                ['Next week', 7],
+              ] as const
+            ).map(([label, days]) => (
+              <button
+                className="button-quiet"
+                type="button"
+                key={label}
+                disabled={rescheduling}
+                onClick={() => void rescheduleOverdue(days)}
+              >
+                {label}
+              </button>
+            ))}
+          </fieldset>
+        ) : null}
+        {rescheduleResult ? <p role="status">{rescheduleResult}</p> : null}
+        {(tasks.data?.length ?? 0) >= 500 ? (
+          <p role="status">
+            Showing the first 500 tasks. Narrow the query to include omitted tasks.
+            <select
+              aria-label="Narrow capped list by project"
+              value={search.project ?? ''}
+              onChange={(event) => updateSearch({ project: event.target.value || undefined })}
+            >
+              <option value="">All projects</option>
+              {(projects.data ?? []).map((project) => (
+                <option key={project.key} value={project.key}>
+                  {project.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="button-quiet"
+              onClick={() => document.getElementById('task-search')?.focus()}
+            >
+              Narrow by search
+            </button>
+          </p>
+        ) : null}
+        {effectiveView === 'inbox' ? (
+          <p>Capture privately here. Open a task and change its Project to triage it.</p>
+        ) : null}
         {quickComposerOpen && composerProject ? (
           <Composer
             assignees={assignees.data ?? []}
@@ -279,17 +481,45 @@ export function TasksPage() {
           </div>
         ) : tasks.isLoading ? (
           skeletonRows.map((id) => <div className="task-row is-skeleton" key={id} />)
+        ) : search.layout === 'board' ? (
+          <TaskBoard
+            calendar={{ now, timezone }}
+            groups={groups}
+            canEdit={canEditTask}
+            canMoveTo={canUseGroup}
+            canCreate={(group) => Boolean(composerProject) && canUseGroup(group)}
+            hideProject={Boolean(search.project)}
+            onOpen={(key) => updateSearch({ task: key })}
+            onAdd={(defaults) => {
+              setCreationDefaults(defaults);
+              setGuidedCreateOpen(true);
+            }}
+          />
         ) : rows.length === 0 && eventRows.length === 0 && !assignedEventWork.isLoading ? (
           <div className="tasks-empty">
             <ListTodo aria-hidden="true" />
-            <strong>{total === 0 ? 'No tasks here' : 'No tasks match these filters'}</strong>
+            <strong>
+              {total === 0 && !hasFilters ? 'No tasks here' : 'No tasks match these filters'}
+            </strong>
             <span>
-              {total === 0
+              {total === 0 && !hasFilters
                 ? canViewTasks
                   ? 'Press c to add one.'
                   : 'Assigned event-project tasks will appear here.'
-                : 'Try clearing a filter.'}
+                : 'Try clearing a filter or broadening your search.'}
             </span>
+            <div className="tasks-empty-actions">
+              {hasFilters ? (
+                <button className="button-quiet" onClick={clearAllFilters} type="button">
+                  Clear filters
+                </button>
+              ) : null}
+              {composerProject ? (
+                <button className="button-primary" onClick={openTaskCreation} type="button">
+                  <Plus aria-hidden="true" /> New task
+                </button>
+              ) : null}
+            </div>
           </div>
         ) : rows.length ? (
           <section aria-label="Task projects" className="task-group">
@@ -299,16 +529,31 @@ export function TasksPage() {
                 <span>{rows.length} tasks</span>
               </header>
             ) : null}
-            {rows.map((task, position) => (
-              <TaskRow
-                canEdit={canManage || editableProjects.some((p) => p.key === task.project.key)}
-                isFocused={position === focusIndex}
-                isOpen={search.task === task.key}
-                key={task.key}
-                onOpen={(key) => updateSearch({ task: key })}
-                task={task}
-              />
-            ))}
+            {groups.map((group) => {
+              const content = group.tasks.map((task) => (
+                <TaskRow
+                  canEdit={canEditTask(task)}
+                  hideProject={Boolean(search.project)}
+                  isFocused={rows[focusIndex]?.key === task.key}
+                  isOpen={search.task === task.key}
+                  key={task.key}
+                  onOpen={(key) => updateSearch({ task: key })}
+                  task={task}
+                />
+              ));
+              return (search.group && search.group !== 'none') ||
+                effectiveView === 'today' ||
+                effectiveView === 'upcoming' ? (
+                <details className="task-list-group" key={group.key} open>
+                  <summary>
+                    {group.label} <span>{group.tasks.length}</span>
+                  </summary>
+                  {content}
+                </details>
+              ) : (
+                content
+              );
+            })}
           </section>
         ) : null}
       </section>
@@ -319,7 +564,8 @@ export function TasksPage() {
 
       {composerProject ? (
         <TaskCreateSheet
-          initialProjectKey={composerProject}
+          initialProjectKey={creationDefaults?.projectKey ?? composerProject}
+          initialValues={creationDefaults}
           onCreated={(key) => {
             setGuidedCreateOpen(false);
             updateSearch({ task: key });
@@ -330,7 +576,33 @@ export function TasksPage() {
         />
       ) : null}
 
-      {canViewTasks ? <CommandPalette onOpenChange={setPaletteOpen} open={paletteOpen} /> : null}
+      {canViewTasks ? (
+        <CommandPalette
+          onNewTask={composerProject ? openTaskCreation : undefined}
+          onOpenChange={setPaletteOpen}
+          open={paletteOpen}
+        />
+      ) : null}
+      <Modal
+        className="shortcuts-modal"
+        description="Navigate, filter, and triage tasks without leaving the keyboard."
+        onOpenChange={setShortcutsOpen}
+        open={shortcutsOpen}
+        title="Keyboard shortcuts"
+      >
+        <dl className="shortcuts-list">
+          {shortcutRows.map((row) => (
+            <div className="shortcut-row" key={row.description}>
+              <dt>{row.description}</dt>
+              <dd>
+                {row.keys.map((keyLabel) => (
+                  <kbd key={keyLabel}>{keyLabel}</kbd>
+                ))}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </Modal>
       {features.projects && activeProject ? (
         <ProjectSettingsDialog
           onOpenChange={setSettingsOpen}

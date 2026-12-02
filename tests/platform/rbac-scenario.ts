@@ -459,6 +459,7 @@ export function describeRbacScenario(label: string, open: () => Promise<RbacBack
           before: { roles: [] },
           after: { roles: [events.body.role.key] },
           removedDirectGrants: ['tasks.comment', 'tasks.personal', 'tasks.view'],
+          via: { kind: 'browser' },
         });
       });
 
@@ -585,6 +586,10 @@ export function describeRbacScenario(label: string, open: () => Promise<RbacBack
             description: 'Reviews incoming work.',
             permissions: ['tasks.view'],
           },
+          via: { kind: 'browser' },
+        });
+        expect((await lastAudit(`role:${key}`, 'role.created'))?.changes.via).toEqual({
+          kind: 'browser',
         });
         expect((await lastAudit(`role:${key}`, 'role.created'))?.changes).toMatchObject({
           before: null,
@@ -670,7 +675,9 @@ export function describeRbacScenario(label: string, open: () => Promise<RbacBack
           replacement: 'member',
           reassignedUsers: 2,
         });
+        expect(audit?.changes.via).toEqual({ kind: 'browser' });
         const perUser = await lastAudit(holders[0]?.email ?? '', 'user.roles_updated');
+        expect(perUser?.changes.via).toEqual({ kind: 'browser' });
         expect(perUser?.changes).toMatchObject({
           reason: 'role_deleted',
           before: { roles: [key] },
@@ -896,20 +903,23 @@ export function describeRbacScenario(label: string, open: () => Promise<RbacBack
           {
             before: { roles: [] },
             after: { roles: ['viewer'] },
+            via: { kind: 'browser' },
             removedDirectGrants: ['tasks.comment', 'tasks.personal'],
           },
           {
             before: { roles: ['viewer'] },
             after: { roles: ['member', 'viewer'] },
+            via: { kind: 'browser' },
             removedDirectGrants: [],
           },
           {
             before: { roles: ['member', 'viewer'] },
             after: { roles: ['member'] },
+            via: { kind: 'browser' },
             removedDirectGrants: [],
           },
-          { before: { status: 'active' }, after: { status: 'disabled' } },
-          { before: { status: 'disabled' }, after: { status: 'active' } },
+          { before: { status: 'active' }, after: { status: 'disabled' }, via: { kind: 'browser' } },
+          { before: { status: 'disabled' }, after: { status: 'active' }, via: { kind: 'browser' } },
         ]);
       });
 
@@ -1068,6 +1078,7 @@ export function describeRbacScenario(label: string, open: () => Promise<RbacBack
         const audit = await lastAudit('single.invite@example.org', 'user.invited');
         expect(audit?.actor).toBe(manager.id);
         expect(audit?.changes).toMatchObject({ roles: ['member'] });
+        expect(audit?.changes.via).toEqual({ kind: 'browser' });
         expect(
           (
             await request(manager, 'POST', '/api/admin/users', {
@@ -1133,6 +1144,7 @@ export function describeRbacScenario(label: string, open: () => Promise<RbacBack
           const audit = await lastAudit(email, 'user.invited');
           expect(audit?.actor).toBe(manager.id);
           expect(audit?.changes).toMatchObject({ bulk: 1, roles: ['member'] });
+          expect(audit?.changes.via).toEqual({ kind: 'browser' });
           const membership = await first(
             'SELECT 1 FROM workspace_members WHERE user_id = ?',
             user?.id,

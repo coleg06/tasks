@@ -8,7 +8,12 @@ import { isHostedEmail, mayCreateUserOnSignIn } from '../runtime/identity-config
 import { trustedUpstreamSettings, usesEnvTrustedUpstream } from './auth-mode';
 
 /** Routes that carry their own credentials; proxy headers never establish identity there. */
-const OWN_AUTHENTICATION_PREFIXES = ['/api/mobile/v1/', '/api/agent/v1/', '/api/integrations/'];
+const OWN_AUTHENTICATION_PREFIXES = [
+  '/api/mobile/v1/',
+  '/api/native/v1/',
+  '/api/agent/v1/',
+  '/api/integrations/',
+];
 
 function plainHeader(value: string | undefined, maximum: number) {
   const trimmed = value?.trim();

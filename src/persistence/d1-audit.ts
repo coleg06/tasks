@@ -5,6 +5,21 @@ type AppContext = Context<TaskAppEnv>;
 
 export type D1AuditEntityType = 'task' | 'comment' | 'project' | 'membership' | 'user' | 'system';
 
+/** Secret-free evidence supplied by authenticated middleware, never request headers. */
+export function auditOrigin(context: AppContext) {
+  const credential = context.get('credentialOrigin');
+  if (credential)
+    return { kind: credential.kind, ...(credential.id === undefined ? {} : { id: credential.id }) };
+  const client = context.get('mcpClient');
+  return client
+    ? { kind: client.userId === undefined ? 'legacy_agent' : 'personal_mcp', id: client.clientId }
+    : { kind: 'browser' };
+}
+
+export function auditChanges(context: AppContext, changes: Record<string, unknown>) {
+  return { ...changes, via: auditOrigin(context) };
+}
+
 /** Builds the existing D1 audit insert for inclusion in the caller's atomic batch. */
 export function auditStatement(
   context: AppContext,
@@ -31,7 +46,7 @@ export function auditStatement(
     entityType,
     entityKey,
     action,
-    JSON.stringify(changes),
+    JSON.stringify(auditChanges(context, changes)),
     requestId,
     onlyAfterChange ? 1 : 0,
   );

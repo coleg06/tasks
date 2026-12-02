@@ -203,10 +203,42 @@ choose it explicitly; nothing falls back to it. `gateway-and-token` is for a dep
 sits behind a private gateway: the gateway injects a second secret in a header and the application
 requires both it and the client token, so a leaked client token is useless from the public hostname.
 Removing the gateway secret never relaxes `gateway-and-token`; it stops answering until the secret is
-restored. In both modes tokens are compared in constant time, a credential may be `read` (list, search,
+restored. Legacy registry tokens are compared in constant time. A credential may be `read` (list, search,
 get) or `read_write`, and an optional `expiresAt` ends it.
 
-**Create a credential.** The command below generates a 256-bit token, prints it once, and prints the
+**Personal tokens and end-user setup.** With the SQLite/D1 application, apply migration 0023,
+set `TASKS_MCP_ENABLED=true` and explicitly set `TASKS_MCP_AUTH_MODE=token`. A registry is optional
+in this mode: users can create their own tokens without an operator creating Agent credentials.
+`/mcp` is served on the same port and public origin as the website; forward that path through your
+TLS proxy to the application, without redirecting MCP clients to an interactive login page.
+The standalone composition runtime remains a separate, deployment-owned option and does not use
+these account routes.
+
+1. Sign in to your instance in a browser. Open the account menu and choose **MCP tokens**.
+2. Enter a name (for example, “Laptop”), choose read-only or read-and-write, and an expiry of
+   1–365 days (default 90). Create the token and save it in your client's secret storage. It appears
+   only once; closing the dialog clears it. The server stores only its SHA-256 hash.
+3. In a client that supports Streamable HTTP and custom headers, use the endpoint displayed in the
+   dialog (`<your-instance-origin>/mcp`) and the header `Authorization: Bearer <your-token>`.
+   No separate MCP port is needed. Clients that support only interactive OAuth cannot use these
+   tokens without header configuration; this endpoint does not provide an OAuth authorization server.
+4. Test by asking the client to list your tasks with `view=mine`. Personal tokens act as you:
+   personal projects, assignments and audit attribution use your identity, and project membership
+   and current permissions apply. Read-and-write scope never grants additional Tasks permissions.
+5. Revoke a lost or unused token in the same dialog. Revocation, expiry and disabling the owner
+   reject subsequent requests, including requests from already connected clients. Disabling an owner
+   permanently revokes their tokens, even if the account is later re-enabled. To rotate, create
+   a new token, update the client, then revoke the old one. Tokens from one instance do not sign in
+   to another. Impersonating administrators cannot manage personal tokens.
+
+Account endpoints are `GET/POST /api/account/mcp-tokens` and
+`DELETE /api/account/mcp-tokens/:tokenId`; they require a signed-in owner and browser CSRF protection
+for mutations. Listing never reveals a token or its hash. It also returns `usable`, which is false
+when MCP is disabled or configuration is incomplete. Issuance fails closed in that state; existing
+tokens can still be listed and revoked. The dialog labels expired tokens as **Expired**. In `gateway-and-token` mode personal tokens still require the private gateway proof;
+use the operator's gateway endpoint, and never distribute the gateway secret to end users.
+
+**Create a legacy Agent credential.** The command below generates a 256-bit token, prints it once, and prints the
 registry entry. It reads no secrets and writes nothing unless you give `--output`
 (a one-entry registry file, mode 0600, never overwritten). In the container image, run
 `node dist/mcp-create-credential.js` with the same options.
@@ -454,3 +486,103 @@ hyphens. Existing keys return 409 without changes; omitted keys retain generated
 membership API also accepts the already-active configured tenant Agent principal outside the
 human hosted domain. It never creates external agent identities. Both operations retain their
 normal authorization and audit requirements.
+
+### Native app API and sign-in
+
+SQL instances expose a native client contract independently of the legacy gateway mobile API and
+MCP. Operators must explicitly set `TASKS_NATIVE_ENABLED=true` to enable it. Unset, blank or
+`false` disables discovery, authorization and all native API routes (404), so upgrading an existing
+instance does not add a new sign-in surface. Any other value fails closed (503). Portable adapter-only
+instances do not advertise this contract. Apply migration 0024 and `0024_native_session_ids.sql` before enabling the new image.
+The supplementary migration preserves both published native-table histories. SQLite automatically
+validates and selects the exact archived revised 0024 source only for its known checksum and schema;
+the original file remains unchanged, unknown histories fail closed, and no ledger checksum is
+rewritten. Existing bearer values remain valid. Session-ID metadata is backfilled idempotently on
+first native authentication/account-management access, preserving previously issued IDs where present.
+D1 tracks both complete filenames independently; no checksum reconciliation is needed there.
+
+Use HTTPS in production. A proxy must pass `/api/native/v1/*` directly to the application without
+interactive redirects, browser identity headers, or gateway assertions. Keep browser authentication
+on `/auth/native/*`. A trusted-upstream deployment uses its existing proxy sign-in on that path;
+a session deployment uses its own Google OAuth configuration. No OAuth client secret or gateway
+secret is installed in a native client.
+
+The protocol is version 1:
+
+- `GET /api/native/v1/discovery` is public only after native access is enabled. It returns
+  `{"version":1,"authorizationEndpoint":"/auth/native/authorize","tokenEndpoint":"/api/native/v1/token","apiBase":"/api/native/v1","callbackURI":"tasksapp://auth/callback","codeChallengeMethod":"S256"}`.
+- Generate a cryptographically random PKCE verifier (43–128 unreserved characters) and a random
+  base64url state (32–128 characters). Open `/auth/native/authorize` in the system authentication
+  browser with `code_challenge` (base64url SHA-256 of the verifier), `state`, and
+  `redirect_uri=tasksapp://auth/callback`. This callback is fixed; arbitrary redirects are rejected.
+  The user signs into this instance, sees the account and requested access, and presses **Connect app**.
+  Impersonating users cannot authorize. Consent is a same-origin, CSRF-protected POST.
+- The browser returns `tasksapp://auth/callback?code=<code>&state=<state>`. Check the state before
+  exchanging. POST JSON `{code,code_verifier,redirect_uri:"tasksapp://auth/callback"}` to
+  `/api/native/v1/token`. The code expires after 60 seconds and only a successful S256 exchange
+  consumes it atomically. Replay, wrong verifier, wrong callback and disabled users are rejected.
+- The response is `{access_token,token_type:"Bearer",expires_in:2592000}`. Store the token in secure
+  OS storage separately for each instance origin. The database stores hashes only. Send
+  `Authorization: Bearer <access_token>` with every API request. Native tokens cannot authenticate
+  to MCP. There is no refresh token; repeat system-browser sign-in after 30 days or a 401.
+- `GET /api/native/v1/me` returns `{user:{id,email},permissions:[...]}` using current permissions.
+  `POST /api/native/v1/logout` revokes this token and returns 204; clear local secure storage too.
+  Other native sessions and browser sessions remain independent. Disabling a user permanently revokes their tokens immediately. Membership and permission changes apply on every task operation.
+
+**Lost device or unused app:** sign in to this instance in a browser, open the account menu and
+choose **App sessions**. Identify the sign-in by its creation and expiry time, then **Revoke** it.
+This invalidates the bearer on the next request without signing out your browser. You can manage
+existing sessions even when the native feature is off. `GET /api/account/native-sessions` lists only
+your unexpired sessions and `DELETE /api/account/native-sessions/:sessionId` revokes one; these
+browser routes require owner authentication, CSRF protection for mutations, and no impersonation.
+Only nonsecret session IDs and timestamps are returned, never tokens or hashes.
+
+Each user may hold at most 32 active native sessions and 32 active personal MCP tokens. Expired or
+revoked credentials do not count. Issuance at capacity returns 409 (`native_session_limit` or
+`mcp_token_limit`); revoke an existing credential and start sign-in or issuance again. Caps are checked
+atomically at insertion. Credential issuance needs normal task access (`tasks.view` or
+`tasks.personal`), rather than an additional administrator permission: credentials grant no new
+permissions, native/agent routes expose only task operations, and canonical project and permission
+checks remain authoritative on every operation.
+
+Audit changes include a secret-free `via` object: `browser`, `native` plus session ID,
+`personal_mcp` plus client ID, `legacy_agent` plus client ID, or `mobile_gateway`. Task audit actors
+remain the effective user. Repeated or non-owner revocation attempts do not create revoke audit
+entries. Credential values and hashes are never audit metadata.
+
+Canonical task handlers serve the following routes. JSON shapes, task field names, project access,
+optimistic versions and validation errors match the browser's legacy task API; list responses are
+`{tasks:[...]}`; detail is `{task:{...fields,canEdit,canComment,comments,activity}}`. Create, patch and comment POST require an `Idempotency-Key` (8–128 characters,
+letters, digits, `.`, `_`, `:`, `-`); reuse it only for retries of the same request. Patch also requires
+`If-Match` with the quoted current integer task version (for example, `If-Match: "3"`). Forbidden
+operations fail with 401/403, a missing or hidden task with 404, and version conflicts with 409.
+
+| Native route | Operation |
+|---|---|
+| `GET /api/native/v1/tasks?view=mine` | List own assignments; also `open`, `backlog`, `completed`, `all`, with optional `project` and `q` filters |
+| `POST /api/native/v1/tasks` | Create (`title`, `projectKey`, `description`, `assigneeEmail`, `priority`, `effort`, `dueDate`, `status`, `taskTypes` required; nullable fields accept `null`) |
+| `GET /api/native/v1/tasks/:taskKey` | Detail, comments, history and edit/comment capability flags |
+| `PATCH /api/native/v1/tasks/:taskKey` | Update allowed task fields with `If-Match` |
+| `POST /api/native/v1/tasks/:taskKey/comments` | Add `{body:"..."}` |
+| `DELETE /api/native/v1/tasks/:taskKey/comments/:commentId` | Delete own comment, subject to permission checks |
+| `GET /api/native/v1/task-projects` | Accessible projects |
+| `GET /api/native/v1/task-projects/:projectKey/assignees` | Eligible assignees |
+
+A custom-domain client should pin all discovered endpoints to the configured HTTPS origin, reject
+API redirects, validate the callback state, and clear pending verifiers after success or cancellation.
+Older instances that return 404 for discovery can still be opened in a browser.
+
+### Live workspace refresh
+
+The web shell subscribes to `/api/realtime/events` using same-origin server-sent events.
+The endpoint requires a Tasks session and validates Origin (or same-origin Fetch Metadata).
+Task, project, and comment writes publish invalidation hints containing identifiers and a timestamp;
+titles, descriptions, and comment bodies are never streamed. Access is checked again for every
+hint, including personal ownership and private project access. Reconnects refetch authoritative
+HTTP data because the stream has no replay history.
+
+Workers use the `WORKSPACE_HUB` Durable Object binding, with one `WorkspaceHub` per workspace.
+The Wrangler configuration includes the class registration required for a new binding; no D1 or
+SQLite schema migration is needed. Self-hosted Node uses an in-process hub, so live fan-out spans
+connections to one server process. Multiple Node replicas need a shared broker before live updates
+can span replicas. Slow consumers are disconnected and the browser reconnects automatically.

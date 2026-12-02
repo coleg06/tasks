@@ -1,17 +1,49 @@
+import { addLocalDays, localDate } from '../../shared/local-date';
 /** Only the embedded MCP caller can opt an internal request into the three-view union. */
 export const mcpTaskViewUnionRequests = new WeakSet<Request>();
 
 export const mcpTaskViews = ['open', 'backlog', 'completed'] as const;
 
-export type TaskView = 'open' | 'mine' | 'backlog' | 'completed' | 'all';
+export type TaskView =
+  | 'open'
+  | 'mine'
+  | 'backlog'
+  | 'completed'
+  | 'all'
+  | 'inbox'
+  | 'today'
+  | 'upcoming';
 
-export const taskViewKeys: TaskView[] = ['open', 'mine', 'backlog', 'completed', 'all'];
+export const taskViewKeys: TaskView[] = [
+  'inbox',
+  'today',
+  'upcoming',
+  'open',
+  'mine',
+  'backlog',
+  'completed',
+  'all',
+];
 
 export function normalizeTaskView(value: string | undefined): TaskView {
   return taskViewKeys.includes(value as TaskView) ? (value as TaskView) : 'open';
 }
 
-export function taskViewFilter(view: TaskView) {
+export function taskViewFilter(view: TaskView, today = localDate()) {
+  const active = "t.status NOT IN ('done', 'cancelled')";
+  if (view === 'inbox')
+    return {
+      sql: `${active} AND p.project_type = 'personal' AND p.personal_owner_user_id = ?`,
+      assignedToCurrentUser: true,
+    };
+  if (view === 'today')
+    return { sql: `${active} AND t.due_date <= ?`, assignedToCurrentUser: false, dates: [today] };
+  if (view === 'upcoming')
+    return {
+      sql: `${active} AND t.due_date >= ? AND t.due_date <= ?`,
+      assignedToCurrentUser: false,
+      dates: [today, addLocalDays(today, 6)],
+    };
   if (view === 'all') return { sql: '1=1', assignedToCurrentUser: false };
   if (view === 'completed') return { sql: "t.status = 'done'", assignedToCurrentUser: false };
   if (view === 'backlog') {

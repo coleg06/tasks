@@ -11,6 +11,7 @@ import { effectiveMigrationsDirectory } from '../support/migrations';
 export interface WorkerdBindings {
   db: SqlDatabase;
   bucket: ObjectStore;
+  applyMigrations(): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -19,7 +20,9 @@ export interface WorkerdBindings {
  * Migrations are applied with `wrangler d1 migrations apply --local`, the same code path used
  * for real D1 databases, so this also proves the migration files are valid D1 input.
  */
-export async function openWorkerdBindings(): Promise<WorkerdBindings> {
+export async function openWorkerdBindings(
+  migrationsDirectory = effectiveMigrationsDirectory(),
+): Promise<WorkerdBindings> {
   const directory = mkdtempSync(join(tmpdir(), 'tasks-workerd-'));
   const state = join(directory, 'state');
   const config = join(directory, 'wrangler.jsonc');
@@ -33,27 +36,40 @@ export async function openWorkerdBindings(): Promise<WorkerdBindings> {
           binding: 'DB',
           database_name: 'conformance',
           database_id: '00000000-0000-0000-0000-000000000000',
-          migrations_dir: effectiveMigrationsDirectory(),
+          migrations_dir: migrationsDirectory,
         },
       ],
       r2_buckets: [{ binding: 'BUCKET', bucket_name: 'conformance-bucket' }],
     }),
   );
-  execFileSync(
-    resolve('node_modules/.bin/wrangler'),
-    ['d1', 'migrations', 'apply', 'DB', '--local', '--persist-to', state, '--config', config],
-    {
-      stdio: 'pipe',
-      env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1', NO_COLOR: '1' },
-    },
-  );
-  const proxy = await getPlatformProxy<{ DB: SqlDatabase; BUCKET: ObjectStore }>({
-    configPath: config,
-    persist: { path: join(state, 'v3') },
-  });
+  const apply = () =>
+    execFileSync(
+      resolve('node_modules/.bin/wrangler'),
+      ['d1', 'migrations', 'apply', 'DB', '--local', '--persist-to', state, '--config', config],
+      {
+        stdio: 'pipe',
+        env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1', NO_COLOR: '1' },
+      },
+    );
+  apply();
+  const openProxy = () =>
+    getPlatformProxy<{ DB: SqlDatabase; BUCKET: ObjectStore }>({
+      configPath: config,
+      persist: { path: join(state, 'v3') },
+    });
+  let proxy = await openProxy();
   return {
-    db: proxy.env.DB,
-    bucket: proxy.env.BUCKET,
+    get db() {
+      return proxy.env.DB;
+    },
+    get bucket() {
+      return proxy.env.BUCKET;
+    },
+    applyMigrations: async () => {
+      await proxy.dispose();
+      apply();
+      proxy = await openProxy();
+    },
     dispose: async () => {
       await proxy.dispose();
       rmSync(directory, { recursive: true, force: true });

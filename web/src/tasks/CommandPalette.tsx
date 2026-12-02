@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { CornerDownLeft, Folder, ListTodo, Search } from 'lucide-react';
+import { CornerDownLeft, Folder, ListTodo, Plus, Search } from 'lucide-react';
 import { type KeyboardEvent, useEffect, useMemo, useState } from 'react';
 import { useProjects, useTasks } from '../api/queries';
 import type { TaskView } from '../api/types';
@@ -8,6 +8,7 @@ import { useTasksSearch, useUpdateSearch } from '../router';
 import { StatusGlyph } from '../ui/fields';
 
 type Command =
+  | { kind: 'action'; id: string; label: string; hint: string; run: () => void }
   | {
       kind: 'task';
       id: string;
@@ -20,9 +21,11 @@ type Command =
   | { kind: 'project'; id: string; label: string; hint: string; projectKey: string | undefined };
 
 export function CommandPalette({
+  onNewTask,
   onOpenChange,
   open,
 }: {
+  onNewTask?: (() => void) | undefined;
   onOpenChange: (open: boolean) => void;
   open: boolean;
 }) {
@@ -32,9 +35,9 @@ export function CommandPalette({
   const updateSearch = useUpdateSearch();
   const projects = useProjects(open);
 
-  // Search the whole workspace, not just the active view.
+  // Search the whole workspace across every status, not just active/in-progress work.
   const results = useTasks(
-    { view: 'open', ...(query.trim() ? { q: query.trim() } : {}) },
+    { view: 'all', ...(query.trim() ? { q: query.trim() } : {}) },
     open && query.trim().length > 1,
   );
 
@@ -49,12 +52,22 @@ export function CommandPalette({
     const needle = query.trim().toLowerCase();
     const list: Command[] = [];
 
+    if (onNewTask && (!needle || 'new task create add'.includes(needle))) {
+      list.push({
+        kind: 'action',
+        id: 'action-new-task',
+        label: 'New task',
+        hint: 'Shortcut c',
+        run: onNewTask,
+      });
+    }
+
     for (const task of results.data ?? []) {
       list.push({
         kind: 'task',
         id: `task-${task.key}`,
         label: task.title,
-        hint: task.project.name,
+        hint: `${task.reference} · ${task.project.name}`,
         taskKey: task.key,
         status: task.status,
       });
@@ -94,10 +107,11 @@ export function CommandPalette({
     }
 
     return list.slice(0, 40);
-  }, [projects.data, query, results.data]);
+  }, [onNewTask, projects.data, query, results.data]);
 
   function run(command: Command | undefined) {
     if (!command) return;
+    if (command.kind === 'action') command.run();
     if (command.kind === 'task') updateSearch({ task: command.taskKey });
     if (command.kind === 'view') updateSearch({ view: command.view, task: undefined });
     if (command.kind === 'project') updateSearch({ project: command.projectKey, task: undefined });
@@ -149,7 +163,9 @@ export function CommandPalette({
                 type="button"
               >
                 <span className="palette-icon">
-                  {command.kind === 'task' ? (
+                  {command.kind === 'action' ? (
+                    <Plus />
+                  ) : command.kind === 'task' ? (
                     <StatusGlyph status={command.status as never} />
                   ) : command.kind === 'view' ? (
                     <ListTodo />

@@ -60,7 +60,7 @@ sets; the CSRF cookie and `Origin` rules are the same.)
 | Method and path | Purpose |
 | --- | --- |
 | `GET /api/bootstrap` | Current user, permissions, enabled features |
-| `GET /api/tasks?view=&q=&project=&sort=&hideAgent=1` | List tasks. `view` is `open` (default; in progress or blocked), `mine`, `backlog`, `completed` or `all` (every status). `q` is a case-insensitive substring match on title and description (at most 120 characters). Up to 500 results; a view that holds more returns the first 500 by the sort order, the same for every view. |
+| `GET /api/tasks?view=&q=&project=&sort=&hideAgent=1` | List tasks. `view` is `open` (default; in progress or blocked), `mine`, `backlog`, `completed`, `all` (every status), `inbox` (your private Personal project), `today` (unfinished due today or overdue) or `upcoming` (unfinished due today through six days ahead). Calendar views use your saved IANA timezone (UTC by default). `q` is a case-insensitive substring match on title and description (at most 120 characters). Up to 500 results; a view that holds more returns the first 500 by the sort order, the same for every view. |
 | `POST /api/tasks` | Create. An optional `mutationKey` (UUID) makes the create idempotent. Returns 201 with the task. |
 | `GET /api/tasks/:taskKey` | The task plus `comments`, `activity` (its history), `canEdit` and `canComment` |
 | `PATCH /api/tasks/:taskKey` | Update any subset of the fields above. Send `If-Match: "<version>"` to fail with 409 `version_conflict` (and the current task) when someone else changed it first. Without the header the update applies to the version just read and still cannot overwrite a concurrent write. |
@@ -139,3 +139,31 @@ cursors are opaque: return them unchanged. Additive response fields are allowed 
 | 413 | `payload_too_large` | Body over the limit |
 | 400 | `invalid_idempotency_key` | Agent API write without a valid `Idempotency-Key` |
 | 428 | `if_match_required`, `idempotency_key_required` | Required header missing (`PATCH` without `If-Match` on the agent API; task-service writes without a key) |
+
+### Daily planning
+
+The web Inbox captures into your private Personal project. Open a task and change Project to
+triage it using the existing authorized task update. Today groups overdue and due-today work;
+its reschedule controls update the visible editable overdue tasks assigned to you to Today, Tomorrow or seven
+calendar days ahead. Updates use each row's observed version and one query refresh after the batch. Individual
+audited requests retain per-task conflict/error messages; partial failures are reported and
+can be retried after refresh. The list cap is shown when reached. Upcoming groups seven local
+calendar dates starting today. Active means in progress or blocked in legacy mode; new work is in Backlog. Portable mode
+uses All Open Tasks for all unfinished statuses. Ordinary view navigation retains the project filter.
+
+Account preferences accept an optional `timezone` IANA identifier alongside `taskCreationMode`.
+Omitting timezone preserves its saved value. Date-only due dates remain floating calendar dates,
+so changing timezone changes the meaning of Today without converting stored due dates.
+
+During the pre-0025 rollout window, existing preferences still save and calendar views use UTC.
+A request to save a non-UTC timezone returns `503 timezone_migration_pending` until the column
+is available; retry after migration. Only the specific missing timezone column permits fallback;
+other database failures remain errors. Numeric timezone offsets are rejected; named IANA zones
+and runtime-supported named aliases are accepted. Calendar SQL orders by date then task sequence
+and key before applying the cap, so earliest overdue work is included first. The cap notice provides
+project narrowing and search actions; it does not claim to show all matches.
+
+Today and Upcoming use calendar buckets by default in both List and Board layouts. Explicit
+Group by choices remain available and override the default buckets. Due-date facets and board
+date labels use the user's preferred local calendar, matching the agenda. Board creation keeps
+column defaults; Inbox capture still targets the private Personal project.

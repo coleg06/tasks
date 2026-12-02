@@ -2,12 +2,13 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { createMcpHandler } from 'agents/mcp/server';
 import { tenantProfile } from '../../shared/tenant-profile';
 import { TASKS_RELEASE_VERSION } from '../../shared/version';
+import { effectivePermissionKeys } from '../auth/permissions';
 import type { Env } from '../env';
 import { publicOrigin } from '../runtime/identity-config';
 import { tenantRuntimeAdapters } from '../runtime/tenant-adapters';
 import { mcpTaskViewUnionRequests } from '../tasks/views';
 import type { McpClientIdentity } from './auth';
-import { MCP_AGENT_EMAIL, MCP_CLIENT_HEADER, MCP_GATEWAY_HEADER } from './auth';
+import { MCP_CLIENT_HEADER, MCP_GATEWAY_HEADER } from './auth';
 import {
   boundedMcpRequest,
   MCP_MAX_REQUEST_BODY_SIZE,
@@ -22,7 +23,27 @@ type McpDependencies = {
   callApi: TasksMcpApiCaller;
 };
 
-export function createTasksMcpHandler(dependencies: McpDependencies) {
+export async function createTasksMcpHandler(dependencies: McpDependencies) {
+  const owner =
+    dependencies.client.userId === undefined
+      ? null
+      : await dependencies.env.DB.prepare(
+          `SELECT id, email, first_name, last_name FROM users WHERE id = ? AND status = 'active'`,
+        )
+          .bind(dependencies.client.userId)
+          .first<{ id: number; email: string; first_name: string; last_name: string }>();
+  if (dependencies.client.userId !== undefined && !owner) throw new Error('owner_unavailable');
+  const profile = owner
+    ? {
+        ...tenantProfile,
+        agent: {
+          ...tenantProfile.agent,
+          email: owner.email,
+          name: `${owner.first_name} ${owner.last_name}`.trim() || owner.email,
+        },
+      }
+    : tenantProfile;
+  const permissions = owner ? await effectivePermissionKeys(dependencies.env, owner.id) : [];
   const hostname = new URL(publicOrigin(dependencies.env, dependencies.request.url)).hostname;
   const handler = createMcpHandler(
     () => {
@@ -35,17 +56,17 @@ export function createTasksMcpHandler(dependencies: McpDependencies) {
       );
       registerTasksMcpTools(server, {
         client: dependencies.client,
-        profile: tenantProfile,
+        profile,
         backend: tenantRuntimeAdapters.createTaskReadBackend(dependencies.env),
         access: {
           identity: {
             principal: {
-              reference: `agent:${dependencies.client.clientId}`,
-              kind: 'agent',
-              name: tenantProfile.agent.name,
-              email: MCP_AGENT_EMAIL,
+              reference: owner ? `user:${owner.id}` : `agent:${dependencies.client.clientId}`,
+              kind: owner ? 'human' : 'agent',
+              name: profile.agent.name,
+              email: profile.agent.email,
             },
-            permissions: [],
+            permissions,
           },
         },
         callApi: dependencies.callApi,

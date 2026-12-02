@@ -111,6 +111,8 @@ export function TaskPreferencesDialog({
     !Number.isInteger(email.hardLimit) || email.hardLimit < 0 || email.hardLimit > 1000;
   const update = useUpdateAccountPreferences();
   const resetUpdate = update.reset;
+  const savedTimezone = bootstrap.data?.user?.timezone ?? 'UTC';
+  const [timezone, setTimezone] = useState(savedTimezone);
   const savedMode = bootstrap.data?.user?.task_creation_mode ?? 'guided';
   const savedNotifications = bootstrap.data?.user?.task_alert_preferences ?? defaultNotifications;
   const enabledChannels = notificationChannelsForCapabilities(tenantProfile.capabilities);
@@ -120,14 +122,15 @@ export function TaskPreferencesDialog({
   useEffect(() => {
     if (open) {
       setMode(savedMode);
+      setTimezone(savedTimezone);
       setEmail(savedEmail);
       setNotifications(savedNotifications);
       resetUpdate();
     }
-  }, [open, savedMode, savedNotifications, savedEmail, resetUpdate]);
+  }, [open, savedTimezone, savedMode, savedNotifications, savedEmail, resetUpdate]);
 
-  const nothingToConfigure = !showTaskCreation && enabledChannels.length === 0;
   const dirty =
+    timezone !== savedTimezone ||
     (showTaskCreation && mode !== savedMode) ||
     (tenantProfile.capabilities.emailNotifications &&
       JSON.stringify(email) !== JSON.stringify(savedEmail)) ||
@@ -142,6 +145,7 @@ export function TaskPreferencesDialog({
     update.mutate(
       {
         taskCreationMode: mode,
+        timezone,
         ...(tenantProfile.capabilities.emailNotifications ? { emailDelivery: email } : {}),
         notificationAlerts: notificationPreferencesForCapabilities(
           notifications,
@@ -176,6 +180,16 @@ export function TaskPreferencesDialog({
         }}
       >
         <div className="preferences-body">
+          <label className="preferences-section">
+            Timezone (IANA)
+            <input
+              value={timezone}
+              onChange={(event) => setTimezone(event.target.value)}
+              placeholder="Etc/UTC"
+              required
+            />
+            <small>Today and overdue follow this timezone. For example: Europe/London.</small>
+          </label>
           {showTaskCreation ? (
             <fieldset className="preferences-section">
               <legend>Creating tasks</legend>
@@ -348,22 +362,20 @@ export function TaskPreferencesDialog({
             </p>
           )}
           <button className="button-quiet" onClick={() => onOpenChange(false)} type="button">
-            {nothingToConfigure ? 'Close' : 'Cancel'}
+            Cancel
           </button>
-          {nothingToConfigure ? null : (
-            <button
-              className="button-primary"
-              disabled={
-                !dirty ||
-                update.isPending ||
-                emailUnavailable ||
-                (tenantProfile.capabilities.emailNotifications && emailInvalid)
-              }
-              type="submit"
-            >
-              {update.isPending ? 'Saving…' : 'Save changes'}
-            </button>
-          )}
+          <button
+            className="button-primary"
+            disabled={
+              !dirty ||
+              update.isPending ||
+              emailUnavailable ||
+              (tenantProfile.capabilities.emailNotifications && emailInvalid)
+            }
+            type="submit"
+          >
+            {update.isPending ? 'Saving…' : 'Save changes'}
+          </button>
         </div>
       </form>
     </Modal>

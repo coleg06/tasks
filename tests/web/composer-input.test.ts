@@ -41,8 +41,30 @@ describe('composer input parsing', () => {
   it('resolves relative days to an ISO date', () => {
     const today = new Date().toISOString().slice(0, 10);
     expect(parseComposerInput('Check backups >today', assignees).dueDate).toBe(today);
+    expect(parseComposerInput('Check backups >tod', assignees).dueDate).toBe(today);
     expect(parseComposerInput('Check backups >friday', assignees).dueDate).toMatch(
       /^\d{4}-\d{2}-\d{2}$/,
     );
+    expect(parseComposerInput('Check backups >fri', assignees).dueDate).toMatch(
+      /^\d{4}-\d{2}-\d{2}$/,
+    );
+    expect(parseComposerInput('Check backups >nextweek', assignees).dueDate).toMatch(
+      /^\d{4}-\d{2}-\d{2}$/,
+    );
+  });
+
+  it('supports Todoist-style priority shorthands without dropping titles', () => {
+    expect(parseComposerInput('Rotate certs !p1', assignees)).toMatchObject({
+      title: 'Rotate certs',
+      priority: 'high',
+    });
+    expect(parseComposerInput('Review budget !p2', assignees)).toMatchObject({
+      title: 'Review budget',
+      priority: 'medium',
+    });
+    expect(parseComposerInput('Tidy cables !p3', assignees)).toMatchObject({
+      title: 'Tidy cables',
+      priority: 'low',
+    });
   });
 });

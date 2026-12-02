@@ -1,13 +1,69 @@
-import { LogIn } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { LogIn, Menu } from 'lucide-react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import { useBootstrap, useStopAdminImpersonation } from '../api/queries';
+import { useRealtimeSync } from '../api/useRealtimeSync';
+import { QuickAddDialog } from '../tasks/QuickAddDialog';
 import { Sidebar } from './Sidebar';
 
 export function AppShell({ children }: { children: ReactNode }) {
   const bootstrap = useBootstrap();
   const stopImpersonation = useStopAdminImpersonation();
+  useRealtimeSync(bootstrap.data?.user?.id);
   const signedIn = Boolean(bootstrap.data?.user);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [confirmation, setConfirmation] = useState('');
+  const canAdd =
+    signedIn &&
+    Boolean(
+      bootstrap.data?.permissions.some((permission) =>
+        ['tasks.view', 'tasks.personal', 'tasks.manage'].includes(permission),
+      ),
+    );
+  useEffect(() => {
+    if (!canAdd) return;
+    function openQuickAdd(event: KeyboardEvent) {
+      const target = event.target;
+      if (
+        event.key.toLowerCase() !== 'q' ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.shiftKey ||
+        event.repeat ||
+        event.isComposing ||
+        event.defaultPrevented
+      )
+        return;
+      if (
+        target instanceof Element &&
+        target.closest(
+          'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="dialog"]',
+        )
+      )
+        return;
+      event.preventDefault();
+      setQuickAddOpen(true);
+    }
+    document.addEventListener('keydown', openQuickAdd);
+    return () => document.removeEventListener('keydown', openQuickAdd);
+  }, [canAdd]);
+  useEffect(() => {
+    if (!confirmation) return;
+    const timer = setTimeout(() => setConfirmation(''), 3500);
+    return () => clearTimeout(timer);
+  }, [confirmation]);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setMobileNavOpen(false);
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen]);
 
   if (bootstrap.isLoading) {
     return <div className="tasks-shell" aria-busy="true" />;
@@ -34,8 +90,52 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="tasks-shell">
-      <Sidebar />
+      {mobileNavOpen ? (
+        <button
+          aria-label="Close navigation"
+          className="mobile-nav-backdrop"
+          onClick={() => setMobileNavOpen(false)}
+          type="button"
+        />
+      ) : null}
+      <Sidebar
+        onQuickAdd={
+          canAdd
+            ? () => {
+                setMobileNavOpen(false);
+                setQuickAddOpen(true);
+              }
+            : undefined
+        }
+        mobileOpen={mobileNavOpen}
+        onMobileClose={() => setMobileNavOpen(false)}
+      />
+      {canAdd && quickAddOpen ? (
+        <QuickAddDialog
+          onClose={() => setQuickAddOpen(false)}
+          onCreated={(key) => setConfirmation(`Task ${key} added`)}
+        />
+      ) : null}
+      {confirmation ? (
+        <div className="quick-add-confirmation" role="status">
+          {confirmation}
+        </div>
+      ) : null}
       <main className="tasks-main">
+        <div className="mobile-shell-bar">
+          <button
+            aria-expanded={mobileNavOpen}
+            aria-label="Open navigation"
+            className="icon-button mobile-nav-trigger"
+            onClick={() => setMobileNavOpen(true)}
+            type="button"
+          >
+            <Menu aria-hidden="true" />
+          </button>
+          <span className="mobile-shell-brand">
+            <strong>{tenantProfile.productName}</strong>
+          </span>
+        </div>
         {bootstrap.data?.impersonation ? (
           <div className="impersonation-banner" role="status">
             <span>

@@ -9,7 +9,10 @@ export const MCP_GATEWAY_HEADER = tenantProfile.mcp.gatewayHeader;
 export const MCP_CLIENT_HEADER = tenantProfile.mcp.clientHeader;
 export const MCP_AGENT_EMAIL = tenantProfile.agent.email;
 
-export type McpClientIdentity = Omit<McpCredential, 'token'>;
+export type McpClientIdentity = Omit<McpCredential, 'token' | 'role'> & {
+  role: 'Agent' | 'User';
+  userId?: number;
+};
 
 export class McpAuthenticationError extends Error {
   constructor(
@@ -43,7 +46,12 @@ export async function authenticateMcpRequest(
 ): Promise<McpClientIdentity> {
   const mode = mcpAuthMode(env);
   const credentialsJson = env.TASKS_MCP_CREDENTIALS_JSON ?? '';
-  if (mode === 'invalid' || !credentialsJson) {
+  const parsed = parseCredentialRegistry(credentialsJson);
+  if (
+    mode === 'invalid' ||
+    (credentialsJson && !parsed) ||
+    (mode === 'gateway-and-token' && !parsed)
+  ) {
     throw new McpAuthenticationError('not_configured', 503);
   }
   if (mode === 'gateway-and-token') {
@@ -55,22 +63,49 @@ export async function authenticateMcpRequest(
     }
   }
 
-  const parsed = parseCredentialRegistry(credentialsJson);
-  if (!parsed) throw new McpAuthenticationError('not_configured', 503);
-
   const suppliedToken = bearerToken(request);
+  // Preserve all valid legacy registry tokens, including operator-chosen token prefixes.
   let matched: McpCredential | undefined;
-  if (suppliedToken) {
+  if (suppliedToken && parsed) {
     const suppliedHash = await sha256Hex(suppliedToken);
     for (const credential of parsed.credentials) {
       if (constantTimeEqual(suppliedHash, await sha256Hex(credential.token))) matched = credential;
     }
   }
-  if (!matched || (matched.expiresAt !== undefined && matched.expiresAt <= now)) {
-    throw new McpAuthenticationError('client_rejected', 401);
+  if (matched) {
+    if (matched.expiresAt !== undefined && matched.expiresAt <= now) {
+      throw new McpAuthenticationError('client_rejected', 401);
+    }
+    const { token: _token, ...identity } = matched;
+    return identity;
   }
-  const { token: _token, ...identity } = matched;
-  return identity;
+  if (suppliedToken.startsWith('tasks_pat_')) {
+    const personal = await env.DB.prepare(
+      `SELECT t.id, t.name, t.scope, t.expires_at, u.id AS user_id
+       FROM personal_mcp_tokens t JOIN users u ON u.id = t.user_id
+       WHERE t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > ?
+         AND u.status = 'active' AND u.principal_type = 'human'`,
+    )
+      .bind(await sha256Hex(suppliedToken), now)
+      .first<{
+        id: string;
+        name: string;
+        scope: 'read' | 'read_write';
+        expires_at: number;
+        user_id: number;
+      }>();
+    if (!personal) throw new McpAuthenticationError('client_rejected', 401);
+    return {
+      clientId: `personal:${personal.id}`,
+      name: personal.name,
+      role: 'User',
+      runtime: 'personal',
+      scope: personal.scope,
+      expiresAt: personal.expires_at,
+      userId: personal.user_id,
+    };
+  }
+  throw new McpAuthenticationError('client_rejected', 401);
 }
 
 export function mcpAuthErrorResponse(error: McpAuthenticationError) {

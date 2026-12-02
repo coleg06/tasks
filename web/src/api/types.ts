@@ -13,7 +13,15 @@ import { tenantProfile } from '../../../shared/tenant-profile';
 export type TaskStatus = TaskWorkflowState;
 export type TaskPriority = PortableTaskPriority;
 export type TaskEffort = PortableTaskEffort;
-export type TaskView = 'open' | 'mine' | 'backlog' | 'completed' | 'all';
+export type TaskView =
+  | 'open'
+  | 'mine'
+  | 'backlog'
+  | 'completed'
+  | 'all'
+  | 'inbox'
+  | 'today'
+  | 'upcoming';
 
 export type Identity = {
   id: number;
@@ -22,6 +30,7 @@ export type Identity = {
   last_name: string;
   photo_url: string | null;
   task_creation_mode: TaskCreationMode;
+  timezone?: string;
   notification_email_preferences: NotificationEmailPreferences;
   task_alert_preferences: TaskAlertPreferences;
 };
@@ -44,6 +53,7 @@ export type TaskAlertPreferences = {
 
 export type AccountPreferences = {
   taskCreationMode: TaskCreationMode;
+  timezone?: string;
   notificationEmails?: NotificationEmailPreferences;
   notificationAlerts?: TaskAlertPreferences;
   emailDelivery?: EmailDeliveryPreferences;
@@ -170,7 +180,10 @@ export const effortLabels: Record<TaskEffort, string> = {
 };
 
 export const viewLabels: Record<TaskView, string> = {
-  open: 'All Open Tasks',
+  inbox: 'Inbox',
+  today: 'Today',
+  upcoming: 'Upcoming',
+  open: tenantProfile.tasks.apiMode === 'portable' ? 'All Open Tasks' : 'Active',
   mine: 'My Tasks',
   backlog: 'Backlog',
   completed: 'Completed',
