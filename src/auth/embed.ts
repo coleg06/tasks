@@ -25,7 +25,77 @@ type EmbedGrant = {
   bnd: string;
   iat: number;
   exp: number;
+  given_name?: string;
+  family_name?: string;
 };
+
+/** Optional display-name claims: printable, at most 100 characters; anything else is refused. */
+function validName(value: unknown) {
+  return (
+    value === undefined ||
+    (typeof value === 'string' &&
+      value.length <= 100 &&
+      value === value.trim() &&
+      ![...value].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))
+  );
+}
+
+const hexColor = /^#[0-9a-fA-F]{3,8}$/;
+function paletteColor(value: string, fallback: string) {
+  return hexColor.test(value) ? value : fallback;
+}
+
+/**
+ * Minimal, self-contained page for the embedded sign-in handoff and its errors. It follows the
+ * tenant palette and the viewer's light/dark preference so the frame never flashes unstyled.
+ */
+export function embedDocument(options: {
+  title: string;
+  body: string;
+  styleNonce: string;
+  scriptNonce?: string;
+  script?: string;
+}) {
+  const light = tenantProfile.branding.light;
+  const dark = tenantProfile.branding.dark;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${options.title}</title><style nonce="${options.styleNonce}">
+:root{color-scheme:light dark;--bg:#fbfcfd;--text:#132238;--muted:#506274;--border:#d9e3ec;--accent:${paletteColor(light.accent, '#2f5d8a')};--on-accent:${paletteColor(light.onAccent, '#ffffff')}}
+@media (prefers-color-scheme:dark){:root{--bg:#0e141c;--text:#eaf1f8;--muted:#a8b8c8;--border:#2a3746;--accent:${paletteColor(dark.accent, '#7ca7cf')};--on-accent:${paletteColor(dark.onAccent, '#0b1520')}}}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{display:flex;align-items:center;justify-content:center;padding:24px;background:var(--bg);color:var(--text);font:14px/1.45 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;text-align:center}
+main{display:flex;flex-direction:column;align-items:center;gap:12px;max-width:320px}
+p{margin:0;color:var(--muted)}
+.status{display:flex;align-items:center;gap:10px;opacity:0;animation:appear .2s ease .4s forwards}
+.spinner{width:18px;height:18px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
+a.button{display:inline-block;padding:7px 14px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-weight:600;text-decoration:none}
+a.button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+@keyframes spin{to{transform:rotate(360deg)}}@keyframes appear{to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.spinner{animation-duration:2.4s}.status{animation-delay:0s}}
+</style></head><body><main>${options.body}</main>${
+    options.script ? `<script nonce="${options.scriptNonce}">${options.script}</script>` : ''
+  }</body></html>`;
+}
+
+/** Strict page CSP: only the nonce'd style (and script, if any) may run. */
+export function embedDocumentPolicy(styleNonce: string, scriptNonce?: string) {
+  return `default-src 'none'; style-src 'nonce-${styleNonce}'; ${
+    scriptNonce ? `script-src 'nonce-${scriptNonce}'; ` : ''
+  }form-action 'self'; base-uri 'none'`;
+}
+
+export function embedErrorPage(context: Context<TaskAppEnv>, status: 403 | 413) {
+  const styleNonce = base64Url(crypto.getRandomValues(new Uint8Array(16)));
+  context.header('Content-Security-Policy', embedDocumentPolicy(styleNonce));
+  return context.html(
+    embedDocument({
+      title: 'Sign-in unavailable',
+      styleNonce,
+      body: '<p>Tasks couldn’t sign you in here.</p><a class="button" href="/" target="_blank" rel="noopener noreferrer">Open Tasks in a new tab</a>',
+    }),
+    status,
+  );
+}
 
 function decode(value: string) {
   if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error('invalid_grant');
@@ -70,6 +140,8 @@ export async function verifyEmbedGrant(
     value.email !== value.email.trim().toLowerCase() ||
     !isTenantHostedEmail(value.email) ||
     value.email === tenantProfile.agent.email.toLowerCase() ||
+    !validName(value.given_name) ||
+    !validName(value.family_name) ||
     typeof value.bnd !== 'string' ||
     !/^[A-Za-z0-9_-]{43}$/.test(value.bnd) ||
     base64Url(decode(value.bnd)) !== value.bnd ||
@@ -113,6 +185,7 @@ export async function embedStart(context: Context<TaskAppEnv>) {
   if (!context.env.TASKS_EMBED_GRANT_PUBLIC_KEY) return context.json({ error: 'not_found' }, 404);
   const nonce = base64Url(crypto.getRandomValues(new Uint8Array(32)));
   const scriptNonce = base64Url(crypto.getRandomValues(new Uint8Array(16)));
+  const styleNonce = base64Url(crypto.getRandomValues(new Uint8Array(16)));
   setCookie(context, EMBED_NONCE_COOKIE, nonce, {
     httpOnly: true,
     secure: true,
@@ -121,16 +194,19 @@ export async function embedStart(context: Context<TaskAppEnv>) {
     maxAge: 120,
   });
   const ancestors = embedFrameAncestors(context.env.TASKS_EMBED_FRAME_ANCESTORS);
-  context.header(
-    'Content-Security-Policy',
-    `default-src 'none'; script-src 'nonce-${scriptNonce}'; form-action 'self'; base-uri 'none'`,
-  );
+  context.header('Content-Security-Policy', embedDocumentPolicy(styleNonce, scriptNonce));
   const config = JSON.stringify({
     ancestors,
     binding: await embedBinding(nonce),
     next: safeReturnTo(context.req.query('next')),
   }).replaceAll('<', '\\u003c');
-  return context.html(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Signing in</title><body><p>Signing in…</p><a id="fallback" hidden href="/" target="_blank" rel="noopener noreferrer">Open Tasks in a new tab</a><script nonce="${scriptNonce}">
+  return context.html(
+    embedDocument({
+      title: 'Signing in',
+      styleNonce,
+      scriptNonce,
+      body: '<div class="status" role="status"><span class="spinner" aria-hidden="true"></span><p>Signing in…</p></div><a id="fallback" class="button" hidden href="/" target="_blank" rel="noopener noreferrer">Open Tasks in a new tab</a>',
+      script: `
   const config = ${config};
   let submitted = false;
   window.addEventListener('message', (event) => {
@@ -144,7 +220,9 @@ export async function embedStart(context: Context<TaskAppEnv>) {
   });
   for (const origin of config.ancestors) window.parent.postMessage({type: 'tasks-embed:challenge', binding: config.binding, next: config.next}, origin);
   setTimeout(() => { document.getElementById('fallback').hidden = false; }, 15000);
-  </script></body></html>`);
+  `,
+    }),
+  );
 }
 
 export function clearEmbedNonce(context: Context<TaskAppEnv>) {
@@ -192,14 +270,23 @@ export async function embedSignIn(context: Context<TaskAppEnv>) {
       if (existing) throw error;
       await admitVerifiedSignIn(context.env, {
         email: claims.email,
-        firstName: '',
-        lastName: '',
+        firstName: claims.given_name ?? '',
+        lastName: claims.family_name ?? '',
         photoUrl: null,
         subject: null,
       });
       user = await resolveGatewayUser(context.env, { ...claims, request_id: requestId });
     }
     await reserveEmbedGrant(context.env, claims, user.id);
+    if (claims.given_name || claims.family_name) {
+      // Fill names only where none are recorded; Google sign-in remains the source of truth.
+      await context.env.DB.prepare(
+        `UPDATE users SET first_name = ?, last_name = ?
+         WHERE id = ? AND trim(coalesce(first_name, '')) = '' AND trim(coalesce(last_name, '')) = ''`,
+      )
+        .bind(claims.given_name ?? '', claims.family_name ?? '', user.id)
+        .run();
+    }
     await provisionSignedInUser(context.env, user);
     const permissions = await effectivePermissionKeys(context.env, user.id);
     const token = await signSession(context.env, user, permissions);
@@ -222,9 +309,6 @@ export async function embedSignIn(context: Context<TaskAppEnv>) {
       statusCode: 403,
       message: 'Embed sign-in refused.',
     });
-    return context.html(
-      '<!doctype html><html lang="en"><meta charset="utf-8"><title>Sign-in unavailable</title><body><p>Tasks sign-in could not be completed.</p><a href="/" target="_blank" rel="noopener noreferrer">Open Tasks in a new tab</a></body></html>',
-      403,
-    );
+    return embedErrorPage(context, 403);
   }
 }

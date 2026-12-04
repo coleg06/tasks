@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.6
+
+- Style the embedded sign-in handoff and refusal pages with the tenant palette, following light and dark mode, so an embedding portal never shows an unstyled page.
+- Accept optional, bounded display-name claims in embed grants: new staff admitted through an embedding portal get their names, and names fill in only where none are recorded.
+
 ## 1.13.3
 
 - Count external MCP requests once across internal API dispatch so rate-observation data is accurate. Direct agent API requests continue to authenticate and count.

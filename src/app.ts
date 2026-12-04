@@ -40,7 +40,7 @@ import {
   issueCsrfCookie,
   setSessionCookie,
 } from './auth/cookies';
-import { clearEmbedNonce, embedSignIn, embedStart } from './auth/embed';
+import { clearEmbedNonce, embedErrorPage, embedSignIn, embedStart } from './auth/embed';
 import { embedFrameAncestors } from './auth/embed-config';
 import {
   authIsConfigured,
@@ -560,11 +560,7 @@ app.post(
   },
   bodyLimit({
     maxSize: 16384,
-    onError: (context) =>
-      context.html(
-        '<!doctype html><html lang="en"><meta charset="utf-8"><title>Sign-in unavailable</title><body><a href="/" target="_blank" rel="noopener noreferrer">Open Tasks in a new tab</a></body></html>',
-        413,
-      ),
+    onError: (context) => embedErrorPage(context, 413),
   }),
   embedSignIn,
 );

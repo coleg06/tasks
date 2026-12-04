@@ -103,6 +103,10 @@ describe('embed grants', () => {
     { iat: now + 31, exp: now + 60 },
     { jti: 'short' },
     { email: 'STAFF@example.org' },
+    { given_name: 7 },
+    { given_name: ' Padded' },
+    { family_name: 'Line\nbreak' },
+    { family_name: 'x'.repeat(101) },
   ])('rejects invalid claims %j', async (changes) => {
     await expect(
       verifyEmbedGrant(await grant(changes), publicKey, origin, 'dev', now),
@@ -200,6 +204,50 @@ describe('embed grants', () => {
         .first(),
     ).toMatchObject({ portal_db_id: 42, google_subject: null });
   });
+  it('admits new staff with the Portal display names', async () => {
+    const env = environment();
+    await env.DB.prepare('DELETE FROM users WHERE id = 42').run();
+    env.TASKS_HOSTED_DOMAIN = 'example.org';
+    const token = await grant({ given_name: 'Ana', family_name: 'Ruiz' });
+    const response = await handler().request(`${origin}/auth/embed`, post(token), env);
+    expect(response.status).toBe(303);
+    expect(
+      await env.DB.prepare('SELECT first_name, last_name FROM users WHERE email = ?')
+        .bind(claims.email)
+        .first(),
+    ).toEqual({ first_name: 'Ana', last_name: 'Ruiz' });
+  });
+  it('fills names only for users who have none recorded', async () => {
+    const named = environment();
+    const token = await grant({ given_name: 'Portal', family_name: 'Name' });
+    expect((await handler().request(`${origin}/auth/embed`, post(token), named)).status).toBe(303);
+    expect(
+      await named.DB.prepare('SELECT first_name, last_name FROM users WHERE id = 42').first(),
+    ).toEqual({ first_name: 'Test', last_name: 'Staff' });
+    const blank = environment();
+    await blank.DB.prepare("UPDATE users SET first_name = '', last_name = '' WHERE id = 42").run();
+    expect((await handler().request(`${origin}/auth/embed`, post(token), blank)).status).toBe(303);
+    expect(
+      await blank.DB.prepare('SELECT first_name, last_name FROM users WHERE id = 42').first(),
+    ).toEqual({ first_name: 'Portal', last_name: 'Name' });
+  });
+  it('renders refusals as a styled, script-free page', async () => {
+    const response = await handler().request(
+      `${origin}/auth/embed`,
+      post(await grant(), '/', base64Url(new Uint8Array(32).fill(9))),
+      environment(),
+    );
+    expect(response.status).toBe(403);
+    const policy = response.headers.get('Content-Security-Policy') ?? '';
+    expect(policy).toMatch(/style-src 'nonce-[A-Za-z0-9_-]+'/);
+    expect(policy).not.toContain('script-src');
+    expect(policy).toContain(`frame-ancestors ${ancestor}`);
+    const html = await response.text();
+    expect(html).toContain('name="color-scheme" content="light dark"');
+    expect(html).toContain('prefers-color-scheme:dark');
+    expect(html).not.toContain('<script');
+    expect(html).toContain('Open Tasks in a new tab');
+  });
   it('refuses new staff when Google admission does not allow creation', async () => {
     const env = environment();
     await env.DB.prepare('DELETE FROM users WHERE id = 42').run();
@@ -236,7 +284,13 @@ describe('embed grants', () => {
     expect(response.headers.get('Set-Cookie')).toMatch(/HttpOnly/);
     expect(response.headers.get('Set-Cookie')).toContain('Path=/auth/embed');
     expect(response.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
+    const styleNonce = response.headers
+      .get('Content-Security-Policy')
+      ?.match(/style-src 'nonce-([A-Za-z0-9_-]+)'/)?.[1];
+    expect(styleNonce).toBeTruthy();
     const html = await response.text();
+    expect(html).toContain(`<style nonce="${styleNonce}">`);
+    expect(html).toContain('role="status"');
     expect(html).toContain(ancestor);
     expect(html).toContain('event.source !== window.parent');
     expect(html).toContain('config.ancestors.includes(event.origin)');
