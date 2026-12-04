@@ -13,6 +13,7 @@ import {
   readCached,
   setOfflineAccount,
 } from '../offline/queue';
+import { notifyEmbedSessionExpired } from './embed';
 import type {
   AccountPreferences,
   AdminData,
@@ -182,7 +183,10 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
 
-  if (response.status === 401) await clearOfflineData();
+  if (response.status === 401) {
+    await clearOfflineData();
+    void notifyEmbedSessionExpired();
+  }
   if (!response.ok) {
     const code = typeof payload.error === 'string' ? payload.error : 'request_failed';
     const firstIssue = Array.isArray(payload.issues) ? payload.issues[0] : null;

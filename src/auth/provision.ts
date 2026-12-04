@@ -73,19 +73,19 @@ export class SignInDeniedError extends Error {
 }
 
 /**
- * Admits a verified Google identity. A new user row is created only when a hosted domain is
+ * Admits a verified sign-in identity. A new user row is created only when a hosted domain is
  * configured and the address is in it, or the address is the configured first administrator; any
  * other unknown address is denied before any row or grant exists. Users that already exist
  * (created by an administrator, or earlier sign-ins) may sign in.
  */
-export async function admitGoogleSignIn(
+export async function admitVerifiedSignIn(
   env: Env,
   identity: {
     email: string;
     firstName: string;
     lastName: string;
     photoUrl: string | null;
-    subject: string;
+    subject: string | null;
   },
 ) {
   // The agent principal is a service identity; it never signs in as a person.
@@ -98,7 +98,11 @@ export async function admitGoogleSignIn(
     .bind(identity.email)
     .first<{ id: number; google_subject: string | null }>();
   if (!existing && !mayCreateUserOnSignIn(env, identity.email)) throw new SignInDeniedError();
-  if (existing?.google_subject && existing.google_subject !== identity.subject) {
+  if (
+    identity.subject !== null &&
+    existing?.google_subject &&
+    existing.google_subject !== identity.subject
+  ) {
     throw new Error('This email is already linked to a different Google identity.');
   }
   await env.DB.prepare(
@@ -106,7 +110,7 @@ export async function admitGoogleSignIn(
      VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))
      ON CONFLICT(email) DO UPDATE SET
        first_name=excluded.first_name, last_name=excluded.last_name,
-       photo_url=excluded.photo_url, google_subject=excluded.google_subject,
+       photo_url=excluded.photo_url, google_subject=COALESCE(excluded.google_subject, users.google_subject),
        last_seen_at=excluded.last_seen_at, updated_at=excluded.last_seen_at`,
   )
     .bind(
@@ -125,4 +129,18 @@ export async function admitGoogleSignIn(
   if (user?.status !== 'active') throw new Error('Tasks access is disabled.');
   await provisionSignedInUser(env, user);
   return user;
+}
+
+/** Google and browser-bound Portal identities share admission and provisioning. */
+export function admitGoogleSignIn(
+  env: Env,
+  identity: {
+    email: string;
+    firstName: string;
+    lastName: string;
+    photoUrl: string | null;
+    subject: string;
+  },
+) {
+  return admitVerifiedSignIn(env, identity);
 }

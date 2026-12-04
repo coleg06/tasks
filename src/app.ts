@@ -40,6 +40,8 @@ import {
   issueCsrfCookie,
   setSessionCookie,
 } from './auth/cookies';
+import { clearEmbedNonce, embedSignIn, embedStart } from './auth/embed';
+import { embedFrameAncestors } from './auth/embed-config';
 import {
   authIsConfigured,
   base64Url,
@@ -203,6 +205,7 @@ app.use('/api/*', apiBodyLimit(maximumAssetBytes));
 function isPortableApiPath(path: string) {
   return (
     path === '/api/bootstrap' ||
+    path === '/api/embed-config' ||
     path === '/api/telemetry/client-error' ||
     path === '/api/task-service/v1' ||
     path.startsWith('/api/task-service/v1/')
@@ -544,6 +547,32 @@ if (tenantProfile.capabilities.portalSupport) {
   app.get('/api/integrations/portal/support-tickets/health', portalSupportHealth);
   app.post('/api/integrations/portal/support-tickets', ingestPortalSupportTicket);
 }
+
+app.get('/auth/embed/start', embedStart);
+app.post(
+  '/auth/embed',
+  (context, next) => {
+    clearEmbedNonce(context);
+    context.header('Cache-Control', 'no-store');
+    context.header('Referrer-Policy', 'no-referrer');
+    if (!context.env.TASKS_EMBED_GRANT_PUBLIC_KEY) return context.json({ error: 'not_found' }, 404);
+    return next();
+  },
+  bodyLimit({
+    maxSize: 16384,
+    onError: (context) =>
+      context.html(
+        '<!doctype html><html lang="en"><meta charset="utf-8"><title>Sign-in unavailable</title><body><a href="/" target="_blank" rel="noopener noreferrer">Open Tasks in a new tab</a></body></html>',
+        413,
+      ),
+  }),
+  embedSignIn,
+);
+app.get('/api/embed-config', (context) =>
+  context.json({ ancestors: embedFrameAncestors(context.env.TASKS_EMBED_FRAME_ANCESTORS) }, 200, {
+    'Cache-Control': 'no-store',
+  }),
+);
 
 app.get('/auth/login', async (context) => {
   if (usesEnvTrustedUpstream(context.env)) return context.json({ error: 'not_found' }, 404);

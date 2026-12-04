@@ -58,6 +58,8 @@ it('excludes auth and API requests, refuses HTML assets, and reconstructs an off
       response = value;
     },
   });
+  expect((await response)?.headers.get('Content-Security-Policy')).toBe("frame-ancestors 'none'");
+  expect((await response)?.headers.get('X-Frame-Options')).toBe('DENY');
   expect(await (await response)?.text()).toContain('/assets/index-abc.js');
   expect(put).not.toHaveBeenCalled();
 });

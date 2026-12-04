@@ -50,7 +50,14 @@ self.addEventListener('fetch', (event) => {
         // Reconstruct only the public app shell; authenticated HTML is never cached.
         return new Response(
           `<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tasks</title>${styles}</head><body><div id="root"></div><script type="module" src="${script}"></script></body></html>`,
-          { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } },
+          {
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'Content-Security-Policy': "frame-ancestors 'none'",
+              'X-Frame-Options': 'DENY',
+            },
+          },
         );
       }),
     );

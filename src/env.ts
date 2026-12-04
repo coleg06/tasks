@@ -59,6 +59,8 @@ export interface Env {
   TASKS_INITIAL_ADMIN_EMAIL?: string;
   /** Browser-facing origin, for example https://tasks.example.org. Defaults to the request. */
   TASKS_PUBLIC_ORIGIN?: string;
+  TASKS_EMBED_FRAME_ANCESTORS?: string;
+  TASKS_EMBED_GRANT_PUBLIC_KEY?: string;
   /** `session` (default, Google sign-in) or `trusted-upstream` (identity from proxy headers). */
   TASKS_AUTH_MODE?: string;
   /** Trusted-upstream: header carrying the authenticated email. Required in that mode. */

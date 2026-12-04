@@ -205,7 +205,10 @@ export async function verifyGatewayAssertion(
   return claims;
 }
 
-export async function resolveGatewayUser(env: Env, claims: GatewayAssertion) {
+export async function resolveGatewayUser(
+  env: Env,
+  claims: Pick<GatewayAssertion, 'sub' | 'email' | 'request_id'>,
+) {
   const portalUserId = Number(claims.sub);
   let user = await env.DB.prepare(
     'SELECT id, email, status, portal_db_id FROM users WHERE portal_db_id = ?',

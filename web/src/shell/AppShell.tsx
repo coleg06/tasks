@@ -1,6 +1,7 @@
 import { LogIn, Menu } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { tenantProfile } from '../../../shared/tenant-profile';
+import { embedSessionExpired, isFramed, notifyEmbedSessionExpired } from '../api/embed';
 import { useBootstrap, useStopAdminImpersonation } from '../api/queries';
 import { useRealtimeSync } from '../api/useRealtimeSync';
 import { useOfflineSync } from '../offline/useOfflineSync';
@@ -9,6 +10,18 @@ import { Sidebar } from './Sidebar';
 
 export function AppShell({ children }: { children: ReactNode }) {
   const bootstrap = useBootstrap();
+  const [embedExpired, setEmbedExpired] = useState(embedSessionExpired);
+  useEffect(() => {
+    const ended = () => setEmbedExpired(true);
+    window.addEventListener('tasks-embed:session-expired', ended);
+    if (embedSessionExpired()) ended();
+    return () => window.removeEventListener('tasks-embed:session-expired', ended);
+  }, []);
+  useEffect(() => {
+    if (isFramed() && !bootstrap.isLoading && !bootstrap.data?.user) {
+      void notifyEmbedSessionExpired();
+    }
+  }, [bootstrap.isLoading, bootstrap.data?.user]);
   const offline = useOfflineSync(
     bootstrap.data?.impersonation ? '' : (bootstrap.data?.user?.email ?? ''),
   );
@@ -68,6 +81,19 @@ export function AppShell({ children }: { children: ReactNode }) {
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [mobileNavOpen]);
+
+  if (isFramed() && (embedExpired || (!bootstrap.isLoading && !signedIn))) {
+    return (
+      <div className="tasks-signin">
+        <div>
+          <p>Session ended — reloading…</p>
+          <a href="/" target="_blank" rel="noopener noreferrer">
+            Open in new tab
+          </a>
+        </div>
+      </div>
+    );
+  }
 
   if (bootstrap.isLoading) {
     return <div className="tasks-shell" aria-busy="true" />;

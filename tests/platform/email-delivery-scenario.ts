@@ -374,22 +374,28 @@ export function describeEmailDelivery(
       expect(await reserveEmailQuota(env, userId, 'personal-denied')).toBe(false);
     });
     it('bounds each interval to 25 references, deduplicates items, and clears references on a policy change', async () => {
-      await save({ assignments: 'hourly' });
-      await Promise.all(
-        Array.from({ length: 40 }, (_, i) =>
-          aggregateDigest(env, notification(`event-${i}`, `EMAIL-${i + 1}`), 'hourly'),
-        ),
-      );
-      expect(await count('email_digest_items')).toBe(25);
-      await aggregateDigest(env, notification('same-item'), 'hourly');
-      expect(await count('email_digest_items')).toBe(25);
-      await save({ assignments: 'daily' });
-      expect(await count('email_digest_items')).toBe(0);
-      expect(
-        new Date(
-          digestDueAt('weekly', Date.parse('2026-11-05T12:00:00Z') / 1000) * 1000,
-        ).toISOString(),
-      ).toBe('2026-11-09T00:00:00.000Z');
+      // Keep all concurrent admissions in one interval, even if CI crosses a UTC hour.
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-05T12:30:00Z'));
+      try {
+        await save({ assignments: 'hourly' });
+        await Promise.all(
+          Array.from({ length: 40 }, (_, i) =>
+            aggregateDigest(env, notification(`event-${i}`, `EMAIL-${i + 1}`), 'hourly'),
+          ),
+        );
+        expect(await count('email_digest_items')).toBe(25);
+        await aggregateDigest(env, notification('same-item'), 'hourly');
+        expect(await count('email_digest_items')).toBe(25);
+        await save({ assignments: 'daily' });
+        expect(await count('email_digest_items')).toBe(0);
+        expect(
+          new Date(
+            digestDueAt('weekly', Date.parse('2026-11-05T12:00:00Z') / 1000) * 1000,
+          ).toISOString(),
+        ).toBe('2026-11-09T00:00:00.000Z');
+      } finally {
+        clock.mockRestore();
+      }
     });
     it('rechecks private project access and current category choices before including digest titles', async () => {
       await save({ assignments: 'daily', comments: 'off' });
