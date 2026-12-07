@@ -97,6 +97,12 @@ import { resolveTasksIdentity } from './identity/context';
 import { trustedUpstreamIdentity } from './identity/trusted-upstream';
 import { registerCalendarRoutes } from './integrations/ical';
 import {
+  ingestPortalApprovalRequest,
+  mirrorPortalApprovalEvent,
+  portalApprovalHealth,
+  redirectPortalApprovalRequest,
+} from './integrations/portal-approval';
+import {
   ingestPortalDesignRequest,
   PORTAL_DESIGN_MAX_BYTES,
   portalDesignHealth,
@@ -535,6 +541,13 @@ app.all('/mcp', async (context) => {
   }
 });
 
+app.get('/api/integrations/portal/approval-requests/health', portalApprovalHealth);
+app.post('/api/integrations/portal/approval-requests', ingestPortalApprovalRequest);
+app.post(
+  '/api/integrations/portal/approval-requests/:approvalId/events',
+  mirrorPortalApprovalEvent,
+);
+app.get('/r/portal-approval-request/:approvalId', redirectPortalApprovalRequest);
 app.get('/api/integrations/portal/design-requests/health', portalDesignHealth);
 app.post('/api/integrations/portal/design-requests', ingestPortalDesignRequest);
 app.get('/r/portal-design-request/:submissionId', redirectPortalDesignRequest);

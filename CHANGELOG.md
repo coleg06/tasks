@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.13.7
+
+- Add opt-in Portal approval request ingestion (`/api/integrations/portal/approval-requests`) and idempotent status/comment event mirroring authenticated with a domain-separated HMAC derived from `TASKS_GATEWAY_ASSERTION_SECRET`.
+
 ## 1.13.6
 
 - Style the embedded sign-in handoff and refusal pages with the tenant palette, following light and dark mode, so an embedding portal never shows an unstyled page.

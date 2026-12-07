@@ -1,0 +1,12 @@
+{
+  "secret": "tasks-gateway-test-phrase-for-approval-hmac-v1",
+  "derivationContext": "portal-approval-ingest-v1",
+  "derivedKeyHex": "3b494a3c8bb638ba0fcf66c9e219b85743357c113acd56314a9c0807009ddc22",
+  "timestamp": "1793836800",
+  "method": "POST",
+  "path": "/api/integrations/portal/approval-requests",
+  "body": "{\"version\":1,\"environment\":\"dev\",\"approval_id\":\"00000000-0000-4000-8000-000000000001\"}",
+  "bodySha256": "51a65d296b614a9798951523129867122a7a55558b1660a7ad4aaba37700c9bc",
+  "signingInput": "portal-approval-v1\n1793836800\nPOST\n/api/integrations/portal/approval-requests\n51a65d296b614a9798951523129867122a7a55558b1660a7ad4aaba37700c9bc",
+  "signature": "v1=058a94875c528f59fc33776fd18194374b0e823d2beef760facc3624024cefa1"
+}

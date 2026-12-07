@@ -52,6 +52,16 @@ export type TenantProfileExtensions = {
       actorEmail: string;
       environment: 'dev' | 'production' | 'deployment';
     };
+    /** Inbound approval requests. Absent (or outside dev when devOnly): routes answer 404. */
+    portalApproval?: {
+      projectKey: string;
+      assigneeEmail: string;
+      actorEmail: string;
+      environment: 'deployment';
+      devOnly?: boolean;
+      /** Additional private shared projects a signed request may select. */
+      allowedProjectKeys?: readonly string[];
+    };
     /** Event-intake assistant. Absent: no model endpoint is accepted. */
     eventAssist?: {
       /** Hostnames of the model endpoint EVENT_AI_ENDPOINT may point at. */

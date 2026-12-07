@@ -37,6 +37,13 @@ export function buildIntegrationProfile(base: TenantProfile): TenantProfile {
         actorEmail: base.agent.email,
         environment: 'dev',
       },
+      portalApproval: {
+        projectKey: 'APPROVALS',
+        assigneeEmail: 'approver@example.org',
+        actorEmail: base.agent.email,
+        environment: 'deployment',
+        devOnly: true,
+      },
       eventAssist: { allowedHosts: ['llm.example.org'] },
     },
     events: {
