@@ -405,6 +405,7 @@ export function NewEventPage() {
             </div>
             <label className="switch">
               <input
+                aria-checked={input.registration.required}
                 aria-label="Registration required"
                 checked={input.registration.required}
                 onChange={(event) =>
@@ -413,6 +414,7 @@ export function NewEventPage() {
                     registration: { ...input.registration, required: event.target.checked },
                   })
                 }
+                role="switch"
                 type="checkbox"
               />
               <span />

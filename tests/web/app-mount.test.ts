@@ -578,11 +578,16 @@ describe('application mount', () => {
     expect(container.textContent).not.toContain('Step 1 of');
     expect(container.textContent).not.toContain('Interpretation');
 
+    const registrationSwitch = container.querySelector<HTMLInputElement>(
+      'label.switch > input[aria-label="Registration required"]',
+    );
+    expect(registrationSwitch?.getAttribute('role')).toBe('switch');
+    expect(registrationSwitch?.checked).toBe(false);
+
     await act(async () => {
-      container
-        .querySelector<HTMLInputElement>('input[aria-label="Registration required"]')
-        ?.click();
+      registrationSwitch?.click();
     });
+    expect(registrationSwitch?.checked).toBe(true);
     expect(container.textContent).toContain('Sign-up deadline');
     expect(container.textContent).toContain('Scholarship or fundraising is available');
     expect(container.textContent).toContain('Additional sign-up fields');

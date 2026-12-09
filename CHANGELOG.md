@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.8
+
+- Contain hidden checkbox and file inputs inside `.switch` and `.event-file-picker` labels and clip shell overflow so toggling event registration controls never shifts the viewport off-screen.
+- Pin the Python MCP runtime's Debian Trixie glibc packages (`libc6`, `libc-bin`) to `2.41-12+deb13u6` (`DSA-6693-1` / `CVE-2026-136270`).
+
 ## 1.13.7
 
 - Add opt-in Portal approval request ingestion (`/api/integrations/portal/approval-requests`) and idempotent status/comment event mirroring authenticated with a domain-separated HMAC derived from `TASKS_GATEWAY_ASSERTION_SECRET`.
