@@ -15,8 +15,11 @@ export type TasksSearch = {
   assignee?: string | undefined;
   priority?: string | undefined;
   due?: string | undefined;
+  issueType?: string | undefined;
+  sprint?: string | undefined;
+  epic?: string | undefined;
   sort?: TaskSort | undefined;
-  layout?: 'list' | 'board' | undefined;
+  layout?: 'board' | 'planning' | 'sprint' | undefined;
   group?: TaskGrouping | undefined;
   hideAgent?: '1' | undefined;
 };
@@ -49,14 +52,21 @@ export function validateSearch(search: Record<string, unknown>): TasksSearch {
   const assignee = text(search.assignee);
   const priority = text(search.priority);
   const due = text(search.due);
+  const issueType = text(search.issueType);
+  const sprint = text(search.sprint);
+  const epic = text(search.epic);
   const requestedSort = text(search.sort);
   const sort = taskSorts.includes(requestedSort as TaskSort)
     ? (requestedSort as TaskSort)
     : undefined;
   const hideAgent = search.hideAgent === '1' ? '1' : undefined;
+  const layout =
+    search.layout === 'board' || search.layout === 'planning' || search.layout === 'sprint'
+      ? search.layout
+      : undefined;
   return {
     view,
-    ...(search.layout === 'board' ? { layout: 'board' as const } : {}),
+    ...(layout ? { layout } : {}),
     ...(taskGroups.includes(search.group as TaskGrouping) && search.group !== 'none'
       ? { group: search.group as TaskGrouping }
       : {}),
@@ -70,6 +80,9 @@ export function validateSearch(search: Record<string, unknown>): TasksSearch {
     ...(assignee ? { assignee } : {}),
     ...(priority ? { priority } : {}),
     ...(due ? { due } : {}),
+    ...(issueType ? { issueType } : {}),
+    ...(sprint ? { sprint } : {}),
+    ...(epic ? { epic } : {}),
     ...(sort ? { sort } : {}),
     ...(hideAgent ? { hideAgent } : {}),
   };
@@ -84,5 +97,11 @@ export function taskProjectNavigation(
   project: string,
   currentView: TaskView,
 ): Partial<TasksSearch> {
-  return { project, task: undefined, ...(currentView === 'inbox' ? { view: 'all' } : {}) };
+  return {
+    project,
+    task: undefined,
+    sprint: undefined,
+    epic: undefined,
+    ...(currentView === 'inbox' ? { view: 'all' } : {}),
+  };
 }

@@ -1,5 +1,13 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import {
+  ISSUE_PREFIX_PATTERN,
+  ISSUE_TYPES,
+  PROJECT_DEFAULT_VIEWS,
+  SPRINT_STATES,
+  STORY_POINTS_MAX,
+  STORY_POINTS_MIN,
+} from '../../shared/agile';
 import { evaluateFilterQuery, parseFilterQuery } from '../../shared/filter-query';
 import { PROJECT_COLORS, PROJECT_ICONS } from '../../shared/project-customization';
 import { recurrenceSchema } from '../../shared/recurrence';
@@ -39,6 +47,11 @@ export type TasksMcpToolDependencies = {
 type TaskSummary = {
   key: string;
   reference: string;
+  issueKey?: string | null;
+  issueType?: string;
+  storyPoints?: number | null;
+  sprint?: { key: string; name: string; state: string } | null;
+  epic?: { key: string; reference: string; issueKey: string | null; title: string } | null;
   title: string;
   description: string;
   status: string;
@@ -100,25 +113,46 @@ async function apiValue<T>(callApi: TasksMcpApiCaller, path: string, init?: Requ
   return value;
 }
 
-function taskListPath(view: string, project?: string, search?: string) {
+function taskListPath(
+  view: string,
+  project?: string,
+  search?: string,
+  filters?: {
+    sprint?: string | undefined;
+    epic?: string | undefined;
+    issueType?: string | undefined;
+  },
+) {
   const query = new URLSearchParams({ view });
   if (project) query.set('project', project);
   if (search) query.set('q', search);
+  if (filters?.sprint) query.set('sprint', filters.sprint);
+  if (filters?.epic) query.set('epic', filters.epic);
+  if (filters?.issueType) query.set('issueType', filters.issueType);
   return `/api/agent/v1/tasks?${query}`;
 }
 
-async function listAcrossTaskViews(callApi: TasksMcpApiCaller, project?: string, search?: string) {
+async function listAcrossTaskViews(
+  callApi: TasksMcpApiCaller,
+  project?: string,
+  search?: string,
+  filters?: {
+    sprint?: string | undefined;
+    epic?: string | undefined;
+    issueType?: string | undefined;
+  },
+) {
   if (callApi.listAcrossTaskViews) {
     const batch = await apiValue<TaskListResponse>(
       callApi.listAcrossTaskViews,
-      taskListPath('all', project, search),
+      taskListPath('all', project, search, filters),
     );
     return batch.tasks;
   }
   // Standalone compositions can still target a service with only single-view reads.
   const batches = await Promise.all(
     mcpTaskViews.map((view) =>
-      apiValue<TaskListResponse>(callApi, taskListPath(view, project, search)),
+      apiValue<TaskListResponse>(callApi, taskListPath(view, project, search, filters)),
     ),
   );
   return batches.flatMap((batch) => batch.tasks);
@@ -171,17 +205,26 @@ export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpT
         filterQuery: z.string().max(2048).optional(),
         view: z.enum(['open', 'mine', 'backlog', 'completed', 'all']).default('open'),
         project: z.string().trim().min(1).max(40).optional(),
+        sprint: z.string().trim().min(1).max(80).optional(),
+        epic: z.string().trim().min(1).max(80).optional(),
+        issueType: z.enum(ISSUE_TYPES).optional(),
         assignee: z.string().trim().max(320).optional(),
         status: z.enum(['backlog', 'not_started', 'in_progress', 'blocked', 'done']).optional(),
         limit: z.number().int().min(1).max(100).default(50),
       }),
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
-    async ({ view, project, assignee, status, limit, filterQuery }) => {
+    async ({ view, project, sprint, epic, issueType, assignee, status, limit, filterQuery }) => {
+      const agileFilters = { sprint, epic, issueType };
       const listed =
         view === 'all'
-          ? await listAcrossTaskViews(callApi, project)
-          : (await apiValue<TaskListResponse>(callApi, taskListPath(view, project))).tasks;
+          ? await listAcrossTaskViews(callApi, project, undefined, agileFilters)
+          : (
+              await apiValue<TaskListResponse>(
+                callApi,
+                taskListPath(view, project, undefined, agileFilters),
+              )
+            ).tasks;
       const ast = filterQuery ? parseFilterQuery(filterQuery) : null;
       const unique = new Map(listed.map((task) => [task.key, task]));
       const normalizedAssignee = assignee?.toLowerCase();
@@ -270,21 +313,28 @@ export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpT
     'task_reorder',
     {
       title: 'Reorder a task',
-      description: 'Move a task within its sibling group or to a project section.',
+      description:
+        'Move a task within its sibling group, project section, or sprint/backlog ranking.',
       inputSchema: z.object({
         task: taskReferenceSchema,
         beforeTaskKey: z.string().nullable().optional(),
         afterTaskKey: z.string().nullable().optional(),
         sectionKey: z.string().nullable().optional(),
+        sprintKey: z.string().trim().min(1).max(80).nullable().optional(),
+        rankScope: z.enum(['section', 'backlog']).optional(),
+        version: z.number().int().positive().optional(),
       }),
       annotations: { destructiveHint: false, idempotentHint: false },
     },
-    async ({ task, ...input }) => {
+    async ({ task, version, ...input }) => {
       ensureWriteAccess(client);
       const key = await resolveTaskKey(taskBackend, taskAccessContext, task);
       return apiJson(callApi, `/api/agent/v1/tasks/${encodeURIComponent(key)}/reorder`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(version === undefined ? {} : { 'If-Match': `"${version}"` }),
+        },
         body: JSON.stringify(input),
       });
     },
@@ -312,6 +362,16 @@ export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpT
       inputSchema: z.object({
         parentTaskKey: z.string().nullable().optional(),
         sectionKey: z.string().nullable().optional(),
+        issueType: z.enum(ISSUE_TYPES).optional(),
+        storyPoints: z
+          .number()
+          .int()
+          .min(STORY_POINTS_MIN)
+          .max(STORY_POINTS_MAX)
+          .nullable()
+          .optional(),
+        sprintKey: z.string().trim().min(1).max(80).nullable().optional(),
+        epicKey: z.string().trim().min(1).max(80).nullable().optional(),
         title: z.string().trim().min(1).max(240),
         description: z.string().max(10_000).default(''),
         status: z
@@ -355,6 +415,16 @@ export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpT
           task: taskReferenceSchema,
           parentTaskKey: z.string().nullable().optional(),
           sectionKey: z.string().nullable().optional(),
+          issueType: z.enum(ISSUE_TYPES).optional(),
+          storyPoints: z
+            .number()
+            .int()
+            .min(STORY_POINTS_MIN)
+            .max(STORY_POINTS_MAX)
+            .nullable()
+            .optional(),
+          sprintKey: z.string().trim().min(1).max(80).nullable().optional(),
+          epicKey: z.string().trim().min(1).max(80).nullable().optional(),
           version: z.number().int().positive(),
           title: z.string().trim().min(1).max(240).optional(),
           description: z.string().max(10_000).optional(),
@@ -557,12 +627,22 @@ export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpT
   server.registerTool(
     'project_update',
     {
-      description: 'Customize a shared project, favorite it, or archive/unarchive it.',
+      description:
+        'Customize a shared project, configure agile settings (issuePrefix, defaultView, sprintsEnabled), favorite it, or archive/unarchive it.',
       inputSchema: z.object({
         key: z.string().min(1).max(40),
         color: z.enum(PROJECT_COLORS).nullable().optional(),
         icon: z.enum(PROJECT_ICONS).nullable().optional(),
         parentProjectKey: z.string().max(40).nullable().optional(),
+        issuePrefix: z
+          .string()
+          .trim()
+          .transform((value) => value.toUpperCase())
+          .refine((value) => ISSUE_PREFIX_PATTERN.test(value))
+          .nullable()
+          .optional(),
+        defaultView: z.enum(PROJECT_DEFAULT_VIEWS).optional(),
+        sprintsEnabled: z.boolean().optional(),
         favorite: z.boolean().optional(),
         archived: z.boolean().optional(),
       }),
@@ -584,6 +664,169 @@ export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpT
         if ('isError' in result) return result;
       }
       return toolResult({ ok: true });
+    },
+  );
+
+  server.registerTool(
+    'sprint_list',
+    {
+      title: 'List project sprints',
+      description:
+        'List sprints for a project with live issue/point metrics and completed velocity snapshots.',
+      inputSchema: z.object({
+        project: z.string().trim().min(1).max(40),
+        state: z.array(z.enum(SPRINT_STATES)).max(3).optional(),
+      }),
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async ({ project, state }) => {
+      const query = state?.length ? `?state=${encodeURIComponent(state.join(','))}` : '';
+      return apiJson(
+        callApi,
+        `/api/agent/v1/projects/${encodeURIComponent(project)}/sprints${query}`,
+      );
+    },
+  );
+
+  server.registerTool(
+    'sprint_create',
+    {
+      title: 'Create a sprint',
+      description: 'Create a planned sprint in a shared project with sprints enabled.',
+      inputSchema: z.object({
+        project: z.string().trim().min(1).max(40),
+        name: z.string().trim().min(1).max(120).optional(),
+        goal: z.string().trim().max(2000).optional(),
+        startDate: z.iso.date().nullable().optional(),
+        endDate: z.iso.date().nullable().optional(),
+        idempotencyKey: idempotencyKeySchema,
+      }),
+      annotations: { destructiveHint: false, idempotentHint: true },
+    },
+    async ({ project, idempotencyKey, ...body }) => {
+      ensureWriteAccess(client);
+      return apiJson(callApi, `/api/agent/v1/projects/${encodeURIComponent(project)}/sprints`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+        body: JSON.stringify(body),
+      });
+    },
+  );
+
+  server.registerTool(
+    'sprint_update',
+    {
+      title: 'Update a sprint',
+      description: 'Update a planned or active sprint name, goal, dates, or planned order.',
+      inputSchema: z.object({
+        project: z.string().trim().min(1).max(40),
+        sprintKey: z.string().trim().min(1).max(80),
+        name: z.string().trim().min(1).max(120).optional(),
+        goal: z.string().trim().max(2000).optional(),
+        startDate: z.iso.date().nullable().optional(),
+        endDate: z.iso.date().nullable().optional(),
+        beforeSprintKey: z.string().trim().min(1).max(80).nullable().optional(),
+        afterSprintKey: z.string().trim().min(1).max(80).nullable().optional(),
+        idempotencyKey: idempotencyKeySchema,
+      }),
+      annotations: { destructiveHint: false, idempotentHint: true },
+    },
+    async ({ project, sprintKey, idempotencyKey, ...body }) => {
+      ensureWriteAccess(client);
+      return apiJson(
+        callApi,
+        `/api/agent/v1/projects/${encodeURIComponent(project)}/sprints/${encodeURIComponent(sprintKey)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+          body: JSON.stringify(body),
+        },
+      );
+    },
+  );
+
+  server.registerTool(
+    'sprint_start',
+    {
+      title: 'Start a planned sprint',
+      description:
+        'Transition a planned sprint to active. Requires startDate and endDate; at most one active sprint per project.',
+      inputSchema: z.object({
+        project: z.string().trim().min(1).max(40),
+        sprintKey: z.string().trim().min(1).max(80),
+        name: z.string().trim().min(1).max(120).optional(),
+        goal: z.string().trim().max(2000).optional(),
+        startDate: z.iso.date().optional(),
+        endDate: z.iso.date().optional(),
+        idempotencyKey: idempotencyKeySchema,
+      }),
+      annotations: { destructiveHint: false, idempotentHint: true },
+    },
+    async ({ project, sprintKey, idempotencyKey, ...body }) => {
+      ensureWriteAccess(client);
+      return apiJson(
+        callApi,
+        `/api/agent/v1/projects/${encodeURIComponent(project)}/sprints/${encodeURIComponent(sprintKey)}/start`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+          body: JSON.stringify(body),
+        },
+      );
+    },
+  );
+
+  server.registerTool(
+    'sprint_complete',
+    {
+      title: 'Complete an active sprint',
+      description:
+        'Complete an active sprint and roll unfinished issues into either the backlog or a planned sprint.',
+      inputSchema: z.object({
+        project: z.string().trim().min(1).max(40),
+        sprintKey: z.string().trim().min(1).max(80),
+        rolloverTarget: z.enum(['backlog', 'sprint']).default('backlog'),
+        targetSprintKey: z.string().trim().min(1).max(80).nullable().optional(),
+        idempotencyKey: idempotencyKeySchema,
+      }),
+      annotations: { destructiveHint: false, idempotentHint: true },
+    },
+    async ({ project, sprintKey, idempotencyKey, ...body }) => {
+      ensureWriteAccess(client);
+      return apiJson(
+        callApi,
+        `/api/agent/v1/projects/${encodeURIComponent(project)}/sprints/${encodeURIComponent(sprintKey)}/complete`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+          body: JSON.stringify(body),
+        },
+      );
+    },
+  );
+
+  server.registerTool(
+    'sprint_delete',
+    {
+      title: 'Delete a planned sprint',
+      description: 'Delete a planned sprint and move its assigned issues back to the backlog.',
+      inputSchema: z.object({
+        project: z.string().trim().min(1).max(40),
+        sprintKey: z.string().trim().min(1).max(80),
+        idempotencyKey: idempotencyKeySchema,
+      }),
+      annotations: { destructiveHint: true, idempotentHint: true },
+    },
+    async ({ project, sprintKey, idempotencyKey }) => {
+      ensureWriteAccess(client);
+      return apiJson(
+        callApi,
+        `/api/agent/v1/projects/${encodeURIComponent(project)}/sprints/${encodeURIComponent(sprintKey)}`,
+        {
+          method: 'DELETE',
+          headers: { 'Idempotency-Key': idempotencyKey },
+        },
+      );
     },
   );
 }

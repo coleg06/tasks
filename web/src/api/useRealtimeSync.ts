@@ -17,6 +17,7 @@ export function useRealtimeSync(userId: number | undefined) {
       void client.invalidateQueries({ queryKey: ['tasks'] });
       if (projects) {
         void client.invalidateQueries({ queryKey: ['projects'] });
+        void client.invalidateQueries({ queryKey: ['sprints'] });
         void client.invalidateQueries({ queryKey: ['task'] });
         void client.invalidateQueries({ queryKey: ['members'] });
         void client.invalidateQueries({ queryKey: ['assignees'] });
@@ -35,7 +36,7 @@ export function useRealtimeSync(userId: number | undefined) {
       source = new EventSource('/api/realtime/events');
       source.onopen = () => {
         failures = 0;
-        for (const key of ['tasks', 'task', 'projects', 'members', 'assignees'])
+        for (const key of ['tasks', 'task', 'projects', 'sprints', 'members', 'assignees'])
           void client.invalidateQueries({ queryKey: [key] });
       };
       source.addEventListener('invalidation', (message) => {

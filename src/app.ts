@@ -108,6 +108,7 @@ import {
   portalDesignHealth,
   redirectPortalDesignRequest,
 } from './integrations/portal-design';
+import { ingestPortalEventWorkIntent } from './integrations/portal-event-work';
 import {
   ingestPortalFacilityRequest,
   PORTAL_FACILITY_MAX_BYTES,
@@ -165,6 +166,14 @@ import {
   savedFiltersApi,
 } from './tasks/customization';
 import { registerReminderRoutes } from './tasks/reminders';
+import {
+  completeSprint,
+  createSprint,
+  deleteSprint,
+  listSprints,
+  startSprint,
+  updateSprint,
+} from './tasks/sprints';
 import { projectSections, reorderTask } from './tasks/structure';
 import { recordClientError } from './telemetry/api';
 
@@ -543,6 +552,7 @@ app.all('/mcp', async (context) => {
 
 app.get('/api/integrations/portal/approval-requests/health', portalApprovalHealth);
 app.post('/api/integrations/portal/approval-requests', ingestPortalApprovalRequest);
+app.post('/api/integrations/portal/event-work-intents', ingestPortalEventWorkIntent);
 app.post(
   '/api/integrations/portal/approval-requests/:approvalId/events',
   mirrorPortalApprovalEvent,
@@ -907,6 +917,36 @@ app.delete('/api/agent/v1/saved-filters/:filterKey', savedFiltersApi);
 app.get('/api/agent/v1/projects/archived', archivedProjects);
 app.get('/api/agent/v1/projects', listProjects);
 app.patch('/api/agent/v1/projects/:projectKey', requireRuntimeFeature('projects'), updateProject);
+app.get(
+  '/api/agent/v1/projects/:projectKey/sprints',
+  requireRuntimeFeature('projects'),
+  listSprints,
+);
+app.post(
+  '/api/agent/v1/projects/:projectKey/sprints',
+  requireRuntimeFeature('projects'),
+  (context) => withMobileIdempotency(context, () => createSprint(context)),
+);
+app.patch(
+  '/api/agent/v1/projects/:projectKey/sprints/:sprintKey',
+  requireRuntimeFeature('projects'),
+  (context) => withMobileIdempotency(context, () => updateSprint(context)),
+);
+app.post(
+  '/api/agent/v1/projects/:projectKey/sprints/:sprintKey/start',
+  requireRuntimeFeature('projects'),
+  (context) => withMobileIdempotency(context, () => startSprint(context)),
+);
+app.post(
+  '/api/agent/v1/projects/:projectKey/sprints/:sprintKey/complete',
+  requireRuntimeFeature('projects'),
+  (context) => withMobileIdempotency(context, () => completeSprint(context)),
+);
+app.delete(
+  '/api/agent/v1/projects/:projectKey/sprints/:sprintKey',
+  requireRuntimeFeature('projects'),
+  (context) => withMobileIdempotency(context, () => deleteSprint(context)),
+);
 app.post('/api/agent/v1/projects/:projectKey/favorite', projectFavorite);
 app.post(
   '/api/agent/v1/projects/:projectKey/archive',
@@ -932,6 +972,28 @@ app.get('/api/projects/:projectKey/sections', projectSections);
 app.post('/api/projects/:projectKey/sections', projectSections);
 app.patch('/api/projects/:projectKey/sections/:sectionKey', projectSections);
 app.delete('/api/projects/:projectKey/sections/:sectionKey', projectSections);
+app.get('/api/projects/:projectKey/sprints', requireRuntimeFeature('projects'), listSprints);
+app.post('/api/projects/:projectKey/sprints', requireRuntimeFeature('projects'), createSprint);
+app.patch(
+  '/api/projects/:projectKey/sprints/:sprintKey',
+  requireRuntimeFeature('projects'),
+  updateSprint,
+);
+app.post(
+  '/api/projects/:projectKey/sprints/:sprintKey/start',
+  requireRuntimeFeature('projects'),
+  startSprint,
+);
+app.post(
+  '/api/projects/:projectKey/sprints/:sprintKey/complete',
+  requireRuntimeFeature('projects'),
+  completeSprint,
+);
+app.delete(
+  '/api/projects/:projectKey/sprints/:sprintKey',
+  requireRuntimeFeature('projects'),
+  deleteSprint,
+);
 app.get('/api/labels', labelsApi);
 app.post('/api/labels', labelsApi);
 app.patch('/api/labels/:labelId', labelsApi);

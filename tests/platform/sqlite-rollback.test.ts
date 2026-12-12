@@ -93,14 +93,31 @@ describe('SQLite rollback to the actual v1.10.0 migration checker', () => {
         INSERT INTO task_reminders (reminder_key, task_id, user_id, kind, remind_at) SELECT 'rollback-reminder', t.id, u.id, 'absolute', '2027-03-14T12:00:00Z' FROM tasks t JOIN users u WHERE t.task_key='planning-rollback' AND u.email='rollback@example.org';`,
       );
       const backupPath = join(dir, 'backup.db');
+      db.exec(`INSERT INTO portal_event_work_links VALUES ('dev','rollback-event','av','planning-rollback',1,'upsert');
+        INSERT INTO portal_event_work_receipts(environment,idempotency_key,payload_sha256,body_sha256,response_status,response_body)
+        VALUES ('dev','rollback-intent','${'a'.repeat(64)}','${'b'.repeat(64)}',201,'{"ok":true}');`);
+      db.exec(`UPDATE projects SET issue_prefix='RLB', issue_counter=1, default_view='planning', sprints_enabled=1
+          WHERE id=(SELECT id FROM projects WHERE project_type='shared' ORDER BY id LIMIT 1);
+        INSERT INTO sprints(project_id,sprint_key,sprint_number,name,goal,state,start_date,end_date,started_at,sort_key)
+        SELECT id,'rollback-sprint',1,'RLB Sprint 1','Rollback goal','active','2027-03-01','2027-03-15','2027-03-01T00:00:00Z','a0'
+        FROM projects WHERE project_type='shared' ORDER BY id LIMIT 1;
+        INSERT INTO tasks(task_key,seq,title,sort_key,created_by_user_id,workspace_id,project_id,issue_type,story_points,sprint_id,issue_key)
+        SELECT 'agile-rollback',999998,'Agile backup task','a0',u.id,p.workspace_id,p.id,'story',8,s.id,'RLB-1'
+        FROM users u JOIN projects p JOIN sprints s ON s.project_id=p.id
+        WHERE u.email='rollback@example.org' AND s.sprint_key='rollback-sprint' LIMIT 1;
+        INSERT INTO task_key_aliases(alias,task_id) SELECT 'OLD-99', id FROM tasks WHERE task_key='agile-rollback';`);
       expect(rollbackTo110(db, migrations, backupPath).rolledBack).toHaveLength(
         migrations.filter((m) => m.name >= '0021_').length,
       );
+      expect(() => db.prepare('SELECT * FROM sprints')).toThrow();
+      expect(() => db.prepare('SELECT * FROM task_key_aliases')).toThrow();
       expect(() => db.prepare('SELECT * FROM task_attachments')).toThrow();
       expect(() => db.prepare('SELECT * FROM task_reminders')).toThrow();
       expect(() => db.prepare('SELECT * FROM push_subscriptions')).toThrow();
       expect(() => db.prepare('SELECT * FROM calendar_feeds')).toThrow();
       expect(() => db.prepare('SELECT * FROM user_webhooks')).toThrow();
+      expect(() => db.prepare('SELECT * FROM portal_event_work_links')).toThrow();
+      expect(() => db.prepare('SELECT * FROM portal_event_work_receipts')).toThrow();
       expect(statSync(backupPath).mode & 0o777).toBe(0o600);
       expect(
         db
@@ -139,6 +156,31 @@ describe('SQLite rollback to the actual v1.10.0 migration checker', () => {
       db.exec("UPDATE users SET status='active' WHERE email='rollback@example.org'");
       const snapshot = new DatabaseSync(backupPath);
       try {
+        expect(
+          snapshot
+            .prepare("SELECT name, state FROM sprints WHERE sprint_key='rollback-sprint'")
+            .get(),
+        ).toEqual({ name: 'RLB Sprint 1', state: 'active' });
+        expect(
+          snapshot
+            .prepare(
+              "SELECT issue_type, story_points, issue_key FROM tasks WHERE task_key='agile-rollback'",
+            )
+            .get(),
+        ).toEqual({ issue_type: 'story', story_points: 8, issue_key: 'RLB-1' });
+        expect(
+          snapshot.prepare("SELECT alias FROM task_key_aliases WHERE alias='OLD-99'").get(),
+        ).toEqual({
+          alias: 'OLD-99',
+        });
+        expect(
+          snapshot.prepare('SELECT task_key,revision FROM portal_event_work_links').get(),
+        ).toEqual({ task_key: 'planning-rollback', revision: 1 });
+        expect(
+          snapshot
+            .prepare('SELECT response_status,response_body FROM portal_event_work_receipts')
+            .get(),
+        ).toEqual({ response_status: 201, response_body: '{"ok":true}' });
         expect(snapshot.prepare('SELECT timezone FROM user_preferences').get()).toEqual({
           timezone: 'Pacific/Auckland',
         });

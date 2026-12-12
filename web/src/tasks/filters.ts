@@ -10,6 +10,9 @@ export type TaskFilterState = {
   assignee?: string | undefined;
   priority?: string | undefined;
   due?: string | undefined;
+  issueType?: string | undefined;
+  sprint?: string | undefined;
+  epic?: string | undefined;
 };
 
 export const dueFilters = ['overdue', 'today', 'week', 'none'] as const;
@@ -57,6 +60,7 @@ export function filterTasks(
   const statuses = parseList(filters.status) as TaskStatus[];
   const priorities = parseList(filters.priority) as TaskPriority[];
   const assignees = parseList(filters.assignee);
+  const issueTypes = parseList(filters.issueType);
 
   return tasks.filter((task) => {
     if (
@@ -67,6 +71,23 @@ export function filterTasks(
     if (hideAgentTasks && task.assignee?.email?.toLowerCase() === AGENT_TASK_EMAIL) return false;
     if (statuses.length && !statuses.includes(task.status)) return false;
     if (priorities.length && !(task.priority && priorities.includes(task.priority))) return false;
+    if (issueTypes.length && !issueTypes.includes(task.issueType ?? 'task')) return false;
+    if (filters.sprint) {
+      if (filters.sprint === 'none') {
+        if (task.sprint) return false;
+      } else if (filters.sprint === 'active') {
+        if (task.sprint?.state !== 'active') return false;
+      } else if (task.sprint?.key !== filters.sprint) {
+        return false;
+      }
+    }
+    if (filters.epic) {
+      if (filters.epic === 'none') {
+        if (task.epic) return false;
+      } else if (task.epic?.key !== filters.epic) {
+        return false;
+      }
+    }
 
     if (assignees.length) {
       const email = task.assignee?.email?.toLowerCase() ?? null;
@@ -89,6 +110,9 @@ export function activeFilterCount(filters: TaskFilterState): number {
     parseList(filters.status).length +
     parseList(filters.priority).length +
     parseList(filters.assignee).length +
+    parseList(filters.issueType).length +
+    (filters.sprint ? 1 : 0) +
+    (filters.epic ? 1 : 0) +
     (filters.due ? 1 : 0)
   );
 }

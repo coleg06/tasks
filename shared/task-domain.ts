@@ -1,3 +1,5 @@
+import type { IssueType, ProjectDefaultView, SprintState } from './agile';
+
 /**
  * Backend-owned identifier. Consumers may compare or pass this value back to
  * an adapter, but must not infer a format, sequence, or storage engine from it.
@@ -81,6 +83,9 @@ export type TaskProject = {
   readonly visibility?: 'workspace' | 'private';
   readonly kind?: 'shared' | 'personal';
   readonly archivedAt?: IsoTimestamp | null;
+  readonly issuePrefix?: string | null;
+  readonly defaultView?: ProjectDefaultView;
+  readonly sprintsEnabled?: boolean;
 };
 
 export const TASK_PROJECT_MEMBER_ROLES = ['owner', 'editor', 'viewer'] as const;
@@ -97,6 +102,7 @@ export type TaskSprintMembership = {
   readonly name: string;
   readonly role?: 'committed' | 'carryover' | 'stretch';
   readonly status?: 'active' | 'closed';
+  readonly state?: SprintState;
   readonly startDate?: IsoDate | null;
   readonly endDate?: IsoDate | null;
 };
@@ -163,6 +169,10 @@ export type TaskRecord = {
   readonly createdAt: IsoTimestamp;
   readonly updatedAt: IsoTimestamp;
   readonly effort?: TaskEffort | null;
+  readonly issueType?: IssueType;
+  readonly storyPoints?: number | null;
+  readonly issueKey?: string | null;
+  readonly epic?: TaskReference | null;
   readonly taskTypes?: readonly string[];
   readonly tags?: readonly string[];
   readonly parent?: TaskReference | null;

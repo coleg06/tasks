@@ -4,9 +4,23 @@ import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useState } from
 import type { RecurrenceRule } from '../../../shared/recurrence';
 import type { TaskPlanning } from '../../../shared/task-planning';
 import { tenantProfile } from '../../../shared/tenant-profile';
-import { useAssignees, useCreateTask } from '../api/queries';
-import type { Project, TaskEffort, TaskPatch, TaskPriority, TaskStatus } from '../api/types';
-import { effortLabels, priorityLabels, statusLabels, statusOrder } from '../api/types';
+import { useAssignees, useCreateTask, useSprints, useTasks } from '../api/queries';
+import type {
+  IssueType,
+  Project,
+  TaskEffort,
+  TaskPatch,
+  TaskPriority,
+  TaskStatus,
+} from '../api/types';
+import {
+  effortLabels,
+  issueTypeLabels,
+  priorityLabels,
+  STORY_POINTS_PRESETS,
+  statusLabels,
+  statusOrder,
+} from '../api/types';
 import { isoDateOffset } from '../ui/fields';
 import { PlanningFields } from '../ui/PlanningFields';
 import { RecurrencePicker } from '../ui/RecurrencePicker';
@@ -45,6 +59,10 @@ export function TaskCreateSheet({
     tenantProfile.tasks.allowsUnprioritized ? '' : (tenantProfile.tasks.priorities[0] ?? ''),
   );
   const [effort, setEffort] = useState<TaskEffort | ''>('');
+  const [issueType, setIssueType] = useState<IssueType>('task');
+  const [storyPoints, setStoryPoints] = useState<string>('');
+  const [sprintKey, setSprintKey] = useState<string>('');
+  const [epicKey, setEpicKey] = useState<string>('');
   const [assigneeEmail, setAssigneeEmail] = useState('');
   const [recurrence, setRecurrence] = useState<RecurrenceRule | null>(null);
   const [dueDate, setDueDate] = useState(initialDueDate ?? '');
@@ -57,6 +75,18 @@ export function TaskCreateSheet({
   });
   const [mutationKey, setMutationKey] = useState(() => crypto.randomUUID());
   const assignees = useAssignees(projectKey || undefined);
+  const selectedProject = projects.find((project) => project.key === projectKey);
+  const isLegacyShared =
+    tenantProfile.tasks.apiMode === 'legacy' && selectedProject?.type !== 'personal';
+  const sprintsQuery = useSprints(
+    projectKey || undefined,
+    open && isLegacyShared && Boolean(selectedProject?.sprintsEnabled),
+    ['active', 'planned'],
+  );
+  const projectEpics = useTasks(
+    { view: 'all', project: projectKey || undefined, issueType: 'epic' },
+    open && isLegacyShared,
+  );
   const createTask = useCreateTask();
 
   function resetForm() {
@@ -69,6 +99,10 @@ export function TaskCreateSheet({
       tenantProfile.tasks.allowsUnprioritized ? '' : (tenantProfile.tasks.priorities[0] ?? ''),
     );
     setEffort('');
+    setIssueType('task');
+    setStoryPoints('');
+    setSprintKey('');
+    setEpicKey('');
     setAssigneeEmail('');
     setDueDate('');
     setPlanning({
@@ -93,6 +127,14 @@ export function TaskCreateSheet({
             ? ''
             : (tenantProfile.tasks.priorities[0] ?? '')),
       );
+      setIssueType(initialValues?.issueType ?? 'task');
+      setStoryPoints(
+        initialValues?.storyPoints === undefined || initialValues?.storyPoints === null
+          ? ''
+          : String(initialValues.storyPoints),
+      );
+      setSprintKey(initialValues?.sprintKey ?? '');
+      setEpicKey(initialValues?.epicKey ?? '');
       setAssigneeEmail(initialValues?.assigneeEmail ?? '');
       setDueDate(resolvedDueDate);
       setPlanning((current) => ({
@@ -106,10 +148,24 @@ export function TaskCreateSheet({
     setLabelIds([]);
     setProjectKey(nextProjectKey);
     setAssigneeEmail('');
+    setSprintKey('');
+    setEpicKey('');
   }
 
   function submitTask() {
     if (!title.trim() || !projectKey || createTask.isPending) return;
+    const parsedPoints = storyPoints.trim() === '' ? null : Number(storyPoints);
+    const agileFields: TaskPatch =
+      tenantProfile.tasks.apiMode === 'legacy'
+        ? {
+            ...(issueType !== 'task' ? { issueType } : {}),
+            ...(parsedPoints !== null && Number.isInteger(parsedPoints)
+              ? { storyPoints: parsedPoints }
+              : {}),
+            ...(issueType !== 'epic' && sprintKey ? { sprintKey } : {}),
+            ...(issueType !== 'epic' && epicKey ? { epicKey } : {}),
+          }
+        : {};
     createTask.mutate(
       {
         title: title.trim(),
@@ -120,6 +176,7 @@ export function TaskCreateSheet({
         priority: priority || null,
         effort: effort || null,
         assigneeEmail: assigneeEmail || null,
+        ...agileFields,
         ...(tenantProfile.tasks.apiMode === 'legacy' &&
         Object.entries(planning).some(([key, value]) => key !== 'dueDate' && value !== null)
           ? {
@@ -322,6 +379,95 @@ export function TaskCreateSheet({
                     ))}
                   </select>
                 </label>
+              ) : null}
+
+              {tenantProfile.tasks.apiMode === 'legacy' ? (
+                <>
+                  <label>
+                    <span>Issue type</span>
+                    <select
+                      onChange={(event) => {
+                        const nextType = event.target.value as IssueType;
+                        setIssueType(nextType);
+                        if (nextType === 'epic') {
+                          setSprintKey('');
+                          setEpicKey('');
+                        }
+                      }}
+                      value={issueType}
+                    >
+                      {(['task', 'story', 'bug', 'epic'] as const).map((type) => (
+                        <option key={type} value={type}>
+                          {issueTypeLabels[type]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <div className="task-create-field">
+                    <label>
+                      <span>Story points</span>
+                      <input
+                        max={1000}
+                        min={0}
+                        onChange={(event) => setStoryPoints(event.target.value)}
+                        placeholder="Unestimated"
+                        step={1}
+                        type="number"
+                        value={storyPoints}
+                      />
+                    </label>
+                    <div className="date-presets">
+                      {STORY_POINTS_PRESETS.map((pts) => (
+                        <button
+                          className={
+                            storyPoints === String(pts) ? 'date-preset is-active' : 'date-preset'
+                          }
+                          key={pts}
+                          onClick={() => setStoryPoints(String(pts))}
+                          type="button"
+                        >
+                          {pts}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {isLegacyShared &&
+                  issueType !== 'epic' &&
+                  (sprintsQuery.data?.sprints.length ?? 0) > 0 ? (
+                    <label>
+                      <span>Sprint</span>
+                      <select
+                        onChange={(event) => setSprintKey(event.target.value)}
+                        value={sprintKey}
+                      >
+                        <option value="">Product backlog</option>
+                        {(sprintsQuery.data?.sprints ?? []).map((sprint) => (
+                          <option key={sprint.key} value={sprint.key}>
+                            {sprint.name} ({sprint.state})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+
+                  {isLegacyShared &&
+                  issueType !== 'epic' &&
+                  (projectEpics.data?.length ?? 0) > 0 ? (
+                    <label>
+                      <span>Epic</span>
+                      <select onChange={(event) => setEpicKey(event.target.value)} value={epicKey}>
+                        <option value="">No epic</option>
+                        {(projectEpics.data ?? []).map((epic) => (
+                          <option key={epic.key} value={epic.key}>
+                            {epic.issueKey ?? epic.reference} · {epic.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                </>
               ) : null}
             </div>
 

@@ -35,6 +35,8 @@ export interface Env {
   PORTAL_FACILITY_PROJECT_KEY?: string;
   PORTAL_FACILITY_ASSIGNEE_EMAIL?: string;
   PORTAL_SUPPORT_INGEST_SECRET?: string;
+  /** Optional additional bearer requirement for staged event work; HMAC is always required. */
+  PORTAL_EVENT_WORK_INGEST_SECRET?: string;
   RELEASE_SHA: string;
   TASKS_GATEWAY_ASSERTION_SECRET?: string;
   /** `true`/`false`. Unset: MCP is on only when `TASKS_MCP_CREDENTIALS_JSON` is set. */

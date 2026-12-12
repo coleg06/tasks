@@ -1,4 +1,11 @@
 import { z } from 'zod';
+import {
+  ISSUE_PREFIX_PATTERN,
+  ISSUE_TYPES,
+  PROJECT_DEFAULT_VIEWS,
+  STORY_POINTS_MAX,
+  STORY_POINTS_MIN,
+} from '../../shared/agile';
 import { validTimeZone } from '../../shared/local-date';
 import { PROJECT_COLORS, PROJECT_ICONS } from '../../shared/project-customization';
 import { recurrenceSchema } from '../../shared/recurrence';
@@ -23,6 +30,21 @@ export const taskStatusSchema = z.enum([
 ]);
 export const taskPrioritySchema = z.enum(['high', 'medium', 'low']).nullable();
 export const taskEffortSchema = z.enum(['small', 'medium', 'large']).nullable();
+export const taskIssueTypeSchema = z.enum(ISSUE_TYPES);
+export const taskStoryPointsSchema = z
+  .number()
+  .int()
+  .min(STORY_POINTS_MIN)
+  .max(STORY_POINTS_MAX)
+  .nullable();
+export const projectDefaultViewSchema = z.enum(PROJECT_DEFAULT_VIEWS);
+export const projectIssuePrefixSchema = z
+  .string()
+  .trim()
+  .transform((value) => value.toUpperCase())
+  .refine((value) => ISSUE_PREFIX_PATTERN.test(value), {
+    message: 'Use 2 to 10 uppercase letters or digits starting with a letter.',
+  });
 export const taskCreationModeSchema = z.enum(['guided', 'quick']);
 
 export const taskAlertChannelSchema = z.object({
@@ -90,6 +112,10 @@ export const taskMutationSchema = z.object({
   ...taskPlanningShape,
   parentTaskKey: z.string().min(1).max(80).nullable().optional(),
   sectionKey: z.string().min(1).max(80).nullable().optional(),
+  issueType: taskIssueTypeSchema.optional(),
+  storyPoints: taskStoryPointsSchema.optional(),
+  sprintKey: z.string().trim().min(1).max(80).nullable().optional(),
+  epicKey: z.string().trim().min(1).max(80).nullable().optional(),
   labelIds: z.array(z.number().int().positive()).max(50).optional(),
   labels: z.array(z.string().min(1).max(60)).max(50).optional(),
   mutationKey: z.uuid().optional(),
@@ -121,9 +147,63 @@ export const projectSettingsPatchSchema = z
     name: z.string().trim().min(1).max(80).optional(),
     description: z.string().trim().max(500).optional(),
     visibility: z.enum(['workspace', 'private']).optional(),
+    issuePrefix: projectIssuePrefixSchema.nullable().optional(),
+    defaultView: projectDefaultViewSchema.optional(),
+    sprintsEnabled: z.boolean().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
     message: 'At least one project setting is required.',
+  });
+
+export const sprintCreateSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    goal: z.string().trim().max(2000).default(''),
+    startDate: z.iso.date().nullable().optional(),
+    endDate: z.iso.date().nullable().optional(),
+  })
+  .refine((value) => !value.startDate || !value.endDate || value.startDate <= value.endDate, {
+    message: 'Sprint end date must be on or after the start date.',
+    path: ['endDate'],
+  });
+
+export const sprintPatchSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    goal: z.string().trim().max(2000).optional(),
+    startDate: z.iso.date().nullable().optional(),
+    endDate: z.iso.date().nullable().optional(),
+    beforeSprintKey: z.string().trim().min(1).max(80).nullable().optional(),
+    afterSprintKey: z.string().trim().min(1).max(80).nullable().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, {
+    message: 'At least one sprint field is required.',
+  })
+  .refine((value) => !value.startDate || !value.endDate || value.startDate <= value.endDate, {
+    message: 'Sprint end date must be on or after the start date.',
+    path: ['endDate'],
+  });
+
+export const sprintStartSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    goal: z.string().trim().max(2000).optional(),
+    startDate: z.iso.date().optional(),
+    endDate: z.iso.date().optional(),
+  })
+  .refine((value) => !value.startDate || !value.endDate || value.startDate <= value.endDate, {
+    message: 'Sprint end date must be on or after the start date.',
+    path: ['endDate'],
+  });
+
+export const sprintCompleteSchema = z
+  .object({
+    rolloverTarget: z.enum(['backlog', 'sprint']).default('backlog'),
+    targetSprintKey: z.string().trim().min(1).max(80).nullable().optional(),
+  })
+  .refine((value) => value.rolloverTarget !== 'sprint' || Boolean(value.targetSprintKey), {
+    message: 'Choose a planned sprint for unfinished work.',
+    path: ['targetSprintKey'],
   });
 
 export const taskSummarySchema = z.object({
@@ -133,6 +213,29 @@ export const taskSummarySchema = z.object({
   subtaskCount: z.number(),
   completedSubtaskCount: z.number(),
   manualSortKey: z.string().nullable(),
+  backlogRank: z.string().nullable().optional(),
+  issueKey: z.string().nullable().optional(),
+  issueType: taskIssueTypeSchema.optional(),
+  storyPoints: taskStoryPointsSchema.optional(),
+  sprint: z
+    .object({
+      key: z.string(),
+      name: z.string(),
+      state: z.enum(['planned', 'active', 'completed']),
+      startDate: z.string().nullable(),
+      endDate: z.string().nullable(),
+    })
+    .nullable()
+    .optional(),
+  epic: z
+    .object({
+      key: z.string(),
+      reference: z.string(),
+      issueKey: z.string().nullable(),
+      title: z.string(),
+    })
+    .nullable()
+    .optional(),
   labels: z
     .array(z.object({ id: z.number(), name: z.string(), color: z.string().nullable() }))
     .default([]),

@@ -1,16 +1,9 @@
 import { tenantProfile } from '../../../shared/tenant-profile';
 import {
   type EventVocabulary,
+  normalizeEventMinistryKey,
   tenantEventVocabulary,
 } from '../../../shared/tenant-profile-support';
-
-function normalize(value: string) {
-  return value
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '')
-    .trim()
-    .toLowerCase();
-}
 
 /** Destinations preselected for a ministry; unknown ministries keep the current selection. */
 export function destinationsForMinistry(
@@ -18,7 +11,7 @@ export function destinationsForMinistry(
   current: string[],
   vocabulary: EventVocabulary = tenantEventVocabulary(tenantProfile),
 ) {
-  const mapped = vocabulary.destinationsByMinistry[normalize(ministry)];
+  const mapped = vocabulary.destinationsByMinistry[normalizeEventMinistryKey(ministry)];
   if (mapped) return [...mapped];
   return current.length ? current : [vocabulary.defaultDestination];
 }

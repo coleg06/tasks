@@ -47,7 +47,11 @@ import type {
   EventWorkItemStatus,
   InviteRow,
   Project,
+  ProjectDefaultView,
   ProjectMember,
+  Sprint,
+  SprintState,
+  SprintSummary,
   TaskBulkAction,
   TaskComment,
   TaskDetail,
@@ -83,6 +87,29 @@ export class ApiError extends Error {
 }
 
 const messages: Record<string, string> = {
+  agile_migration_required:
+    'Sprints and agile issue fields are unavailable until the database upgrade completes.',
+  issue_prefix_exists: 'Another project already uses that issue key prefix.',
+  issue_prefix_locked: 'The issue key prefix cannot be changed after issues have been numbered.',
+  sprints_disabled: 'Enable sprints in Project settings before creating sprints.',
+  active_or_planned_sprints_exist:
+    'Complete or remove active and planned sprints before disabling sprints.',
+  active_sprint_exists: 'Complete the current active sprint before starting another.',
+  sprint_dates_required: 'Choose both a start date and an end date for the sprint.',
+  invalid_sprint_dates: 'The sprint end date must be on or after the start date.',
+  sprint_completed: 'Completed sprints cannot be modified.',
+  sprint_not_planned: 'Only planned sprints can be started or deleted.',
+  sprint_not_active: 'Only an active sprint can be completed.',
+  invalid_target_sprint: 'Choose a planned sprint in the same project for unfinished work.',
+  invalid_sprint: 'Choose an active or planned sprint belonging to this project.',
+  invalid_epic: 'Choose an active epic belonging to this project.',
+  epic_has_children: 'Unlink issues from this epic before changing its type or project.',
+  epic_cannot_join_sprint: 'Epics span sprints and cannot be assigned directly to a sprint.',
+  subtask_cannot_join_sprint: 'Subtasks inherit their parent task sprint.',
+  invalid_issue_type: 'Subtasks must have a parent task; other issue types cannot have a parent.',
+  sprint_conflict: 'That sprint conflicted with another update. Refresh and try again.',
+  rank_conflict: 'Backlog order changed concurrently. Refresh and try again.',
+  invalid_json: 'The request payload was not valid JSON.',
   planning_migration_required:
     'Planning is unavailable until the database upgrade completes. Your task has not been changed.',
   invalid_planning: 'A scheduled time needs a scheduled date and a named time zone.',
@@ -241,12 +268,18 @@ function taskQuery(filters: {
   q?: string | undefined;
   sort?: string | undefined;
   hideAgent?: boolean | undefined;
+  sprint?: string | undefined;
+  epic?: string | undefined;
+  issueType?: string | undefined;
 }) {
   const parameters = new URLSearchParams({ view: filters.view });
   if (filters.project) parameters.set('project', filters.project);
   if (filters.q?.trim()) parameters.set('q', filters.q.trim());
   if (filters.sort) parameters.set('sort', filters.sort);
   if (filters.hideAgent) parameters.set('hideAgent', '1');
+  if (filters.sprint) parameters.set('sprint', filters.sprint);
+  if (filters.epic) parameters.set('epic', filters.epic);
+  if (filters.issueType) parameters.set('issueType', filters.issueType);
   return parameters.toString();
 }
 
@@ -284,10 +317,40 @@ function portableTaskSummary(task: PortableTaskRecord): TaskSummary {
     task.reference.native,
     (task.projects ?? []).map((project) => project.reference),
   );
+  const mappedSprints: SprintSummary[] = (task.sprints ?? []).map((sprint) => ({
+    key: sprint.key,
+    name: sprint.name,
+    state: (sprint.state ??
+      (sprint.status === 'active'
+        ? 'active'
+        : sprint.status === 'closed'
+          ? 'completed'
+          : 'planned')) as SprintState,
+    startDate: sprint.startDate ?? null,
+    endDate: sprint.endDate ?? null,
+  }));
+  const primarySprint =
+    mappedSprints.find((sprint) => sprint.state === 'active') ?? mappedSprints[0] ?? null;
   return {
     key: task.reference.native,
     reference: task.reference.display,
     seq: Number.isSafeInteger(nativeSequence) ? nativeSequence : 0,
+    ...(task.issueType === undefined ? {} : { issueType: task.issueType }),
+    ...(task.storyPoints === undefined ? {} : { storyPoints: task.storyPoints }),
+    ...(task.issueKey === undefined ? {} : { issueKey: task.issueKey }),
+    ...(mappedSprints.length ? { sprint: primarySprint, sprints: mappedSprints } : {}),
+    ...(task.epic === undefined
+      ? {}
+      : {
+          epic: task.epic
+            ? {
+                key: task.epic.native,
+                reference: task.epic.display,
+                issueKey: task.epic.aliases[0] ?? null,
+                title: task.epic.display,
+              }
+            : null,
+        }),
     title: task.title,
     description: task.description ?? '',
     status: task.status,
@@ -570,12 +633,90 @@ export const api = {
       beforeTaskKey?: string | null;
       afterTaskKey?: string | null;
       sectionKey?: string | null;
+      sprintKey?: string | null;
+      rankScope?: 'section' | 'backlog';
     },
+    expectedVersion?: number,
   ) =>
-    request<{ manualSortKey: string }>(`/api/tasks/${encodeURIComponent(key)}/reorder`, {
+    request<{
+      manualSortKey?: string;
+      backlogRank?: string;
+      sprintKey?: string | null;
+      version?: number;
+    }>(`/api/tasks/${encodeURIComponent(key)}/reorder`, {
       method: 'POST',
+      ...(expectedVersion ? { headers: { 'If-Match': `"${expectedVersion}"` } } : {}),
       body: JSON.stringify(input),
     }),
+
+  sprints: (projectKey: string, states?: SprintState[]) => {
+    const query = states?.length ? `?state=${encodeURIComponent(states.join(','))}` : '';
+    return request<{ projectKey: string; sprintsEnabled: boolean; sprints: Sprint[] }>(
+      `/api/projects/${encodeURIComponent(projectKey)}/sprints${query}`,
+    );
+  },
+
+  createSprint: (
+    projectKey: string,
+    input: {
+      name?: string;
+      goal?: string;
+      startDate?: string | null;
+      endDate?: string | null;
+    },
+  ) =>
+    request<{ sprint: Sprint }>(`/api/projects/${encodeURIComponent(projectKey)}/sprints`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }).then((payload) => payload.sprint),
+
+  updateSprint: (
+    projectKey: string,
+    sprintKey: string,
+    input: {
+      name?: string;
+      goal?: string;
+      startDate?: string | null;
+      endDate?: string | null;
+      beforeSprintKey?: string | null;
+      afterSprintKey?: string | null;
+    },
+  ) =>
+    request<{ sprint: Sprint }>(
+      `/api/projects/${encodeURIComponent(projectKey)}/sprints/${encodeURIComponent(sprintKey)}`,
+      { method: 'PATCH', body: JSON.stringify(input) },
+    ).then((payload) => payload.sprint),
+
+  startSprint: (
+    projectKey: string,
+    sprintKey: string,
+    input: { name?: string; goal?: string; startDate?: string; endDate?: string },
+  ) =>
+    request<{ sprint: Sprint }>(
+      `/api/projects/${encodeURIComponent(projectKey)}/sprints/${encodeURIComponent(sprintKey)}/start`,
+      { method: 'POST', body: JSON.stringify(input) },
+    ).then((payload) => payload.sprint),
+
+  completeSprint: (
+    projectKey: string,
+    sprintKey: string,
+    input: { rolloverTarget: 'backlog' | 'sprint'; targetSprintKey?: string | null },
+  ) =>
+    request<{
+      sprint: Sprint;
+      rolledOverTaskKeys: string[];
+      completedCount: number;
+      rolledOverCount: number;
+    }>(
+      `/api/projects/${encodeURIComponent(projectKey)}/sprints/${encodeURIComponent(sprintKey)}/complete`,
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
+
+  deleteSprint: (projectKey: string, sprintKey: string) =>
+    request<{ ok: boolean; deletedSprintKey: string }>(
+      `/api/projects/${encodeURIComponent(projectKey)}/sprints/${encodeURIComponent(sprintKey)}`,
+      { method: 'DELETE' },
+    ),
 
   bootstrap: () => request<Bootstrap>('/api/bootstrap'),
 
@@ -621,6 +762,9 @@ export const api = {
     q?: string | undefined;
     sort?: string | undefined;
     hideAgent?: boolean | undefined;
+    sprint?: string | undefined;
+    epic?: string | undefined;
+    issueType?: string | undefined;
   }) =>
     usesPortableTasks
       ? portableTasks(filters)
@@ -702,6 +846,9 @@ export const api = {
     color?: string | null;
     icon?: string | null;
     parentProjectKey?: string | null;
+    issuePrefix?: string | null;
+    defaultView?: ProjectDefaultView;
+    sprintsEnabled?: boolean;
   }) =>
     request<{ project: Project }>('/api/projects', {
       method: 'POST',
@@ -711,12 +858,15 @@ export const api = {
   patchProject: (
     projectKey: string,
     input: {
-      name: string;
-      description: string;
-      visibility: 'workspace' | 'private';
+      name?: string;
+      description?: string;
+      visibility?: 'workspace' | 'private';
       color?: string | null;
       icon?: string | null;
       parentProjectKey?: string | null;
+      issuePrefix?: string | null;
+      defaultView?: ProjectDefaultView;
+      sprintsEnabled?: boolean;
     },
   ) =>
     request<{ project: Project }>(`/api/projects/${encodeURIComponent(projectKey)}`, {

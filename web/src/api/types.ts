@@ -1,7 +1,27 @@
+import type { IssueType, ProjectDefaultView, SprintState } from '../../../shared/agile';
+import {
+  ISSUE_TYPES,
+  issueTypeLabels,
+  PROJECT_DEFAULT_VIEWS,
+  projectDefaultViewLabels,
+  SPRINT_STATES,
+  STORY_POINTS_PRESETS,
+  sprintStateLabels,
+} from '../../../shared/agile';
 import type { EmailDeliveryPreferences } from '../../../shared/email-delivery';
 import type { RecurrenceRule } from '../../../shared/recurrence';
 
 export type { EmailDeliveryPreferences } from '../../../shared/email-delivery';
+export type { IssueType, ProjectDefaultView, SprintState };
+export {
+  ISSUE_TYPES,
+  issueTypeLabels,
+  PROJECT_DEFAULT_VIEWS,
+  projectDefaultViewLabels,
+  SPRINT_STATES,
+  STORY_POINTS_PRESETS,
+  sprintStateLabels,
+};
 
 import type { RuntimeFeatures } from '../../../shared/runtime-features';
 import type {
@@ -70,11 +90,59 @@ export type Bootstrap = {
   impersonation?: { actor: Identity } | null;
 };
 
+export type SprintSummary = {
+  key: string;
+  name: string;
+  state: SprintState;
+  startDate: string | null;
+  endDate: string | null;
+};
+
+export type Sprint = SprintSummary & {
+  projectKey: string;
+  number: number;
+  goal: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  sortKey: string;
+  issueCount: number;
+  completedIssueCount: number;
+  totalPoints: number;
+  completedPoints: number;
+  snapshot?: {
+    completedIssueCount: number;
+    completedPoints: number;
+    rolledOverIssueCount: number;
+    rolledOverPoints: number;
+  };
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type EpicSummary = {
+  key: string;
+  reference: string;
+  issueKey: string | null;
+  title: string;
+};
+
+export type EpicProgress = {
+  total: number;
+  completed: number;
+  totalPoints: number;
+  completedPoints: number;
+};
+
 export type Project = {
   color?: string | null;
   icon?: string | null;
   parentProjectKey?: string | null;
   isFavorite?: boolean;
+  issuePrefix?: string | null;
+  issueCounter?: number;
+  defaultView?: ProjectDefaultView;
+  sprintsEnabled?: boolean;
+  activeSprint?: SprintSummary | null;
   key: string;
   name: string;
   description: string;
@@ -126,6 +194,14 @@ export type TaskSummary = {
   subtaskCount?: number;
   completedSubtaskCount?: number;
   manualSortKey?: string | null;
+  backlogRank?: string | null;
+  issueType?: IssueType;
+  storyPoints?: number | null;
+  issueKey?: string | null;
+  sprint?: SprintSummary | null;
+  sprints?: SprintSummary[];
+  epic?: EpicSummary | null;
+  epicProgress?: EpicProgress;
   labels?: Array<{ id: number; name: string; color: string | null }>;
   key: string;
   /** Human reference such as "T-142". `key` is a storage identifier. */
@@ -161,6 +237,9 @@ export type TaskSummary = {
 
 export type TaskDetail = TaskSummary & {
   subtasks?: TaskSummary[];
+  epicIssues?: TaskSummary[];
+  epicProgress?: EpicProgress;
+  aliases?: string[];
   content?: { plainText?: string; plain_text?: string; markdown?: string };
   comments: TaskComment[];
   activity: TaskActivity[];
@@ -174,6 +253,10 @@ export type TaskPatch = {
   stopRecurrence?: boolean;
   parentTaskKey?: string | null;
   sectionKey?: string | null;
+  issueType?: IssueType;
+  storyPoints?: number | null;
+  sprintKey?: string | null;
+  epicKey?: string | null;
   labelIds?: number[];
   title?: string;
   description?: string;
@@ -913,4 +996,7 @@ export type TaskBulkAction =
   | { kind: 'priority'; priority: TaskPriority | null }
   | { kind: 'dueDate'; dueDate: string | null }
   | { kind: 'project'; projectKey: string }
+  | { kind: 'sprint'; sprintKey: string | null }
+  | { kind: 'epic'; epicKey: string | null }
+  | { kind: 'issueType'; issueType: IssueType }
   | { kind: 'archive' | 'restore' };

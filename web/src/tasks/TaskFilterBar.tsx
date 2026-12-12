@@ -2,11 +2,18 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronRight, ListFilter, X } from 'lucide-react';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import { type Label, useLabels } from '../api/customization';
-import type { Assignee, TaskStatus } from '../api/types';
-import { priorityLabels, statusLabels, statusOrder } from '../api/types';
+import type { Assignee, IssueType, Sprint, TaskStatus, TaskSummary } from '../api/types';
+import {
+  ISSUE_TYPES,
+  issueTypeLabels,
+  priorityLabels,
+  statusLabels,
+  statusOrder,
+} from '../api/types';
 import { FilterMenu, type FilterOption } from '../ui/FilterMenu';
 import { PriorityDot, StatusGlyph } from '../ui/fields';
 import { parseList, type TaskFilterState } from './filters';
+import { IssueTypeIcon } from './IssueBadges';
 
 type FacetId = keyof TaskFilterState;
 
@@ -37,14 +44,26 @@ const dueOptions: FilterOption[] = [
   { value: 'none', label: 'No due date' },
 ];
 
-export function taskFacets(assignees: Assignee[], labels: Label[] = []): Facet[] {
-  return [
+const issueTypeOptions: FilterOption[] = ISSUE_TYPES.map((type: IssueType) => ({
+  value: type,
+  label: issueTypeLabels[type],
+  icon: <IssueTypeIcon type={type} size={13} />,
+}));
+
+export function taskFacets(
+  assignees: Assignee[],
+  labels: Label[] = [],
+  sprints: Sprint[] = [],
+  epics: TaskSummary[] = [],
+): Facet[] {
+  const facets: Facet[] = [
     {
       id: 'label',
       label: 'Label',
       options: labels.map((l) => ({ value: String(l.id), label: l.name })),
     },
     { id: 'status', label: 'Status', options: statusOptions },
+    { id: 'issueType', label: 'Issue type', options: issueTypeOptions },
     {
       id: 'assignee',
       label: 'Assignee',
@@ -57,6 +76,33 @@ export function taskFacets(assignees: Assignee[], labels: Label[] = []): Facet[]
     { id: 'priority', label: 'Priority', options: priorityOptions },
     { id: 'due', label: 'Due', options: dueOptions, single: true },
   ];
+  if (sprints.length > 0) {
+    facets.push({
+      id: 'sprint',
+      label: 'Sprint',
+      single: true,
+      options: [
+        { value: 'active', label: 'Active sprint' },
+        { value: 'none', label: 'Backlog (no sprint)' },
+        ...sprints.map((sprint) => ({ value: sprint.key, label: sprint.name })),
+      ],
+    });
+  }
+  if (epics.length > 0) {
+    facets.push({
+      id: 'epic',
+      label: 'Epic',
+      single: true,
+      options: [
+        { value: 'none', label: 'No epic' },
+        ...epics.map((epic) => ({
+          value: epic.key,
+          label: `${epic.issueKey ?? epic.reference} · ${epic.title}`,
+        })),
+      ],
+    });
+  }
+  return facets;
 }
 
 /** "Overdue" when one value is picked, "Status: 2" when several are. */
@@ -75,17 +121,23 @@ function chipLabel(facet: Facet, value: string | undefined): string {
  */
 export function TaskFilterChips({
   assignees,
+  sprints,
+  epics,
   filters,
   onChange,
   onClear,
 }: {
   assignees: Assignee[];
+  sprints?: Sprint[] | undefined;
+  epics?: TaskSummary[] | undefined;
   filters: TaskFilterState;
   onChange: (patch: Partial<TaskFilterState>) => void;
   onClear: () => void;
 }) {
   const labels = useLabels();
-  const active = taskFacets(assignees, labels.data).filter((facet) => Boolean(filters[facet.id]));
+  const active = taskFacets(assignees, labels.data, sprints, epics).filter((facet) =>
+    Boolean(filters[facet.id]),
+  );
   if (active.length === 0) return null;
 
   return (
@@ -121,15 +173,21 @@ export function TaskFilterChips({
 /** The single header control that adds a filter, with values one level in. */
 export function AddFilterMenu({
   assignees,
+  sprints,
+  epics,
   filters,
   onChange,
 }: {
   assignees: Assignee[];
+  sprints?: Sprint[] | undefined;
+  epics?: TaskSummary[] | undefined;
   filters: TaskFilterState;
   onChange: (patch: Partial<TaskFilterState>) => void;
 }) {
   const labels = useLabels();
-  const available = taskFacets(assignees, labels.data).filter((facet) => !filters[facet.id]);
+  const available = taskFacets(assignees, labels.data, sprints, epics).filter(
+    (facet) => !filters[facet.id],
+  );
   if (available.length === 0) return null;
 
   return (

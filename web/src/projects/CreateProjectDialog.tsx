@@ -1,6 +1,11 @@
 import { type FormEvent, useState } from 'react';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import { useCreateProject } from '../api/queries';
+import {
+  PROJECT_DEFAULT_VIEWS,
+  type ProjectDefaultView,
+  projectDefaultViewLabels,
+} from '../api/types';
 import { useUpdateSearch } from '../router';
 import { Modal } from '../ui/Modal';
 import { type ProjectAppearance, ProjectCustomizationFields } from './ProjectCustomizationFields';
@@ -18,6 +23,9 @@ export function CreateProjectDialog({
     parentProjectKey: null,
   });
   const [name, setName] = useState('');
+  const [issuePrefix, setIssuePrefix] = useState('');
+  const [defaultView, setDefaultView] = useState<ProjectDefaultView>('list');
+  const [sprintsEnabled, setSprintsEnabled] = useState(false);
   const [favorite, setFavorite] = useState(false);
   const [visibility, setVisibility] = useState<'workspace' | 'private'>('workspace');
   const createProject = useCreateProject();
@@ -25,15 +33,27 @@ export function CreateProjectDialog({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const cleanedPrefix = issuePrefix.trim().toUpperCase();
     createProject.mutate(
-      { name, visibility, favorite, ...appearance },
+      {
+        name,
+        visibility,
+        favorite,
+        ...appearance,
+        ...(cleanedPrefix ? { issuePrefix: cleanedPrefix } : {}),
+        ...(defaultView !== 'list' ? { defaultView } : {}),
+        ...(sprintsEnabled ? { sprintsEnabled: true } : {}),
+      },
       {
         onSuccess: (project) => {
           setName('');
+          setIssuePrefix('');
+          setDefaultView('list');
+          setSprintsEnabled(false);
           setFavorite(false);
           setAppearance({ color: null, icon: null, parentProjectKey: null });
           onOpenChange(false);
-          updateSearch({ project: project.key, task: undefined });
+          updateSearch({ project: project.key, layout: undefined, task: undefined });
         },
       },
     );
@@ -66,6 +86,40 @@ export function CreateProjectDialog({
             </option>
             <option value="private">Invited members only</option>
           </select>
+        </label>
+        <label htmlFor="project-issue-prefix">
+          Issue key prefix (optional)
+          <input
+            id="project-issue-prefix"
+            maxLength={10}
+            onChange={(event) => setIssuePrefix(event.target.value.toUpperCase())}
+            pattern="[A-Za-z][A-Za-z0-9]{1,9}"
+            placeholder="e.g. ENG, OPS, WEB"
+            title="2 to 10 letters or digits starting with a letter"
+            value={issuePrefix}
+          />
+        </label>
+        <label htmlFor="project-default-view">
+          Default view
+          <select
+            id="project-default-view"
+            onChange={(event) => setDefaultView(event.target.value as ProjectDefaultView)}
+            value={defaultView}
+          >
+            {PROJECT_DEFAULT_VIEWS.map((view) => (
+              <option key={view} value={view}>
+                {projectDefaultViewLabels[view]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <input
+            checked={sprintsEnabled}
+            onChange={(event) => setSprintsEnabled(event.target.checked)}
+            type="checkbox"
+          />
+          Enable sprints & backlog planning
         </label>
         <label>
           <input

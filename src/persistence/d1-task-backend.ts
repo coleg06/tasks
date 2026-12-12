@@ -1,3 +1,9 @@
+import {
+  ISSUE_KEY_PATTERN,
+  type IssueType,
+  type ProjectDefaultView,
+  type SprintState,
+} from '../../shared/agile';
 import { localDate } from '../../shared/local-date';
 import { recurrenceSchema } from '../../shared/recurrence';
 import type {
@@ -32,6 +38,7 @@ import type {
 } from '../core/contracts';
 import type { Env } from '../env';
 import { mcpTaskViews, type TaskView, taskViewFilter } from '../tasks/views';
+import { agileSchemaAvailable } from './agile-schema';
 import { taskPlanningAvailable } from './task-planning-schema';
 
 export type D1TaskBackendReads = TaskReadBackend;
@@ -66,6 +73,16 @@ export type D1TaskRow = {
   section_key?: string | null;
   section_name?: string | null;
   manual_sort_key?: string | null;
+  backlog_rank?: string | null;
+  issue_type?: IssueType;
+  story_points?: number | null;
+  issue_key?: string | null;
+  sprint_json?: string | null;
+  epic_json?: string | null;
+  epic_total_count?: number | null;
+  epic_completed_count?: number | null;
+  epic_total_points?: number | null;
+  epic_completed_points?: number | null;
   subtask_count?: number;
   completed_subtask_count?: number;
   labels_json?: string;
@@ -132,6 +149,11 @@ type D1ProjectRow = {
   workspace_role: 'owner' | 'admin' | 'member';
   is_task_admin: number;
   can_edit_tasks: number;
+  issue_prefix?: string | null;
+  issue_counter?: number;
+  default_view?: ProjectDefaultView;
+  sprints_enabled?: number;
+  active_sprint_json?: string | null;
 };
 
 export type D1CommentRow = {
@@ -178,6 +200,9 @@ export type D1TaskApiListQuery = {
   project: string;
   sort: string;
   hideAgentTasks: boolean;
+  sprint?: string | undefined;
+  epic?: string | undefined;
+  issueType?: string | undefined;
 };
 
 type D1TaskRowQuery = TaskListQuery & {
@@ -185,6 +210,9 @@ type D1TaskRowQuery = TaskListQuery & {
   today?: string | undefined;
   sort?: string;
   hideAgentTasks?: boolean;
+  sprint?: string | undefined;
+  epic?: string | undefined;
+  issueType?: string | undefined;
 };
 
 type D1TaskDetailRows = {
@@ -267,10 +295,22 @@ export async function taskAttachmentsAvailable(db: Env['DB']): Promise<boolean> 
 }
 
 /** Legacy reads do not reference columns or tables that have not been added yet. */
-export function d1TaskColumns(planning: boolean, attachments = false) {
+export function d1TaskColumns(planning: boolean, attachments = false, agile = false) {
   return `${D1_TASK_COLUMNS}${planning ? ', t.due_time, t.due_timezone, t.duration_minutes, t.deadline_date' : ''}${
     attachments
       ? ', (SELECT count(*) FROM task_attachments a WHERE a.task_id=t.id AND a.deleted_at IS NULL) AS attachment_count'
+      : ''
+  }${
+    agile
+      ? `, t.issue_type, t.story_points, t.issue_key, t.backlog_rank,
+        (SELECT json_object('key', s.sprint_key, 'name', s.name, 'state', s.state, 'startDate', s.start_date, 'endDate', s.end_date)
+         FROM sprints s WHERE s.id = t.sprint_id) AS sprint_json,
+        (SELECT json_object('key', e.task_key, 'seq', e.seq, 'issueKey', e.issue_key, 'title', e.title)
+         FROM tasks e WHERE e.id = t.epic_id AND e.archived_at IS NULL) AS epic_json,
+        CASE WHEN t.issue_type = 'epic' THEN (SELECT COUNT(*) FROM tasks ec WHERE ec.epic_id = t.id AND ec.archived_at IS NULL) ELSE NULL END AS epic_total_count,
+        CASE WHEN t.issue_type = 'epic' THEN (SELECT COUNT(*) FROM tasks ec WHERE ec.epic_id = t.id AND ec.archived_at IS NULL AND ec.status = 'done') ELSE NULL END AS epic_completed_count,
+        CASE WHEN t.issue_type = 'epic' THEN (SELECT COALESCE(SUM(ec.story_points), 0) FROM tasks ec WHERE ec.epic_id = t.id AND ec.archived_at IS NULL) ELSE NULL END AS epic_total_points,
+        CASE WHEN t.issue_type = 'epic' THEN (SELECT COALESCE(SUM(ec.story_points), 0) FROM tasks ec WHERE ec.epic_id = t.id AND ec.archived_at IS NULL AND ec.status = 'done') ELSE NULL END AS epic_completed_points`
       : ''
   }`;
 }
@@ -350,9 +390,53 @@ export function publicD1Comment(row: D1CommentRow, currentUserId: number) {
   };
 }
 
+type ParsedSprint = {
+  key: string;
+  name: string;
+  state: SprintState;
+  startDate: string | null;
+  endDate: string | null;
+};
+
+type ParsedEpic = {
+  key: string;
+  reference: string;
+  issueKey: string | null;
+  title: string;
+};
+
+function parseSprintJson(value: string | null | undefined): ParsedSprint | null {
+  if (!value) return null;
+  const parsed = parseD1Json(value);
+  if (typeof parsed.key !== 'string' || typeof parsed.name !== 'string') return null;
+  const state = parsed.state as SprintState;
+  if (!['planned', 'active', 'completed'].includes(state)) return null;
+  return {
+    key: parsed.key,
+    name: parsed.name,
+    state,
+    startDate: typeof parsed.startDate === 'string' ? parsed.startDate : null,
+    endDate: typeof parsed.endDate === 'string' ? parsed.endDate : null,
+  };
+}
+
+function parseEpicJson(value: string | null | undefined): ParsedEpic | null {
+  if (!value) return null;
+  const parsed = parseD1Json(value);
+  if (typeof parsed.key !== 'string' || typeof parsed.seq !== 'number') return null;
+  return {
+    key: parsed.key,
+    reference: `T-${parsed.seq}`,
+    issueKey: typeof parsed.issueKey === 'string' ? parsed.issueKey : null,
+    title: typeof parsed.title === 'string' ? parsed.title : '',
+  };
+}
+
 export function publicD1Task(row: D1TaskRow, includeContent = false, userId?: number) {
   const metadata = parseD1Json(row.source_metadata_json);
   const content = includeContent ? parseD1Json(row.source_content_json) : undefined;
+  const sprint = row.sprint_json === undefined ? undefined : parseSprintJson(row.sprint_json);
+  const epic = row.epic_json === undefined ? undefined : parseEpicJson(row.epic_json);
   return {
     parent: row.parent_key
       ? { key: row.parent_key, reference: `T-${row.parent_seq}`, title: row.parent_title ?? '' }
@@ -361,6 +445,28 @@ export function publicD1Task(row: D1TaskRow, includeContent = false, userId?: nu
     subtaskCount: row.subtask_count ?? 0,
     completedSubtaskCount: row.completed_subtask_count ?? 0,
     manualSortKey: row.manual_sort_key ?? null,
+    ...(row.issue_type === undefined
+      ? {}
+      : {
+          issueType: row.issue_type,
+          storyPoints: row.story_points ?? null,
+          issueKey: row.issue_key ?? null,
+          backlogRank: row.backlog_rank ?? null,
+          sprint: sprint ?? null,
+          epic: epic ?? null,
+          ...(row.issue_type === 'epic' &&
+          row.epic_total_count !== undefined &&
+          row.epic_total_count !== null
+            ? {
+                epicProgress: {
+                  total: Number(row.epic_total_count),
+                  completed: Number(row.epic_completed_count ?? 0),
+                  totalPoints: Number(row.epic_total_points ?? 0),
+                  completedPoints: Number(row.epic_completed_points ?? 0),
+                },
+              }
+            : {}),
+        }),
     labels: visibleLabels(row, userId),
     key: row.task_key,
     reference: `T-${row.seq}`,
@@ -405,8 +511,16 @@ export function publicD1Task(row: D1TaskRow, includeContent = false, userId?: nu
   };
 }
 
-function taskReference(row: Pick<D1TaskRow, 'seq' | 'task_key'>): TaskReference {
-  return { native: row.task_key, display: `T-${row.seq}`, aliases: [String(row.seq)] };
+function taskReference(
+  row: Pick<D1TaskRow, 'seq' | 'task_key' | 'issue_key'>,
+  extraAliases: readonly string[] = [],
+): TaskReference {
+  const aliases = [
+    String(row.seq),
+    ...(row.issue_key ? [row.issue_key] : []),
+    ...extraAliases.filter((alias) => alias !== row.issue_key && alias !== String(row.seq)),
+  ];
+  return { native: row.task_key, display: `T-${row.seq}`, aliases };
 }
 
 function principal(input: {
@@ -443,6 +557,8 @@ function taskRecord(row: D1TaskRow, userId?: number): TaskRecord {
         metadata,
       }
     : undefined;
+  const sprint = row.sprint_json === undefined ? null : parseSprintJson(row.sprint_json);
+  const epic = row.epic_json === undefined ? null : parseEpicJson(row.epic_json);
   return {
     parent: row.parent_key
       ? {
@@ -484,6 +600,41 @@ function taskRecord(row: D1TaskRow, userId?: number): TaskRecord {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     effort: row.effort as TaskEffort | null,
+    ...(row.issue_type === undefined
+      ? {}
+      : {
+          issueType: row.issue_type,
+          storyPoints: row.story_points ?? null,
+          issueKey: row.issue_key ?? null,
+          ...(epic
+            ? {
+                epic: {
+                  native: epic.key,
+                  display: epic.reference,
+                  aliases: epic.issueKey ? [epic.issueKey] : [],
+                },
+              }
+            : { epic: null }),
+          ...(sprint
+            ? {
+                sprints: [
+                  {
+                    reference: sprint.key,
+                    key: sprint.key,
+                    name: sprint.name,
+                    ...(sprint.state === 'active'
+                      ? { status: 'active' as const }
+                      : sprint.state === 'completed'
+                        ? { status: 'closed' as const }
+                        : {}),
+                    state: sprint.state,
+                    startDate: sprint.startDate,
+                    endDate: sprint.endDate,
+                  },
+                ],
+              }
+            : {}),
+        }),
     taskTypes,
     projects: [
       {
@@ -523,6 +674,13 @@ function projectView(row: D1ProjectRow): TaskProjectView {
       description: row.description,
       visibility: row.visibility,
       kind: row.project_type,
+      ...(row.default_view === undefined
+        ? {}
+        : {
+            issuePrefix: row.issue_prefix ?? null,
+            defaultView: row.default_view,
+            sprintsEnabled: Boolean(row.sprints_enabled),
+          }),
       workspace: {
         reference: row.workspace_key,
         key: row.workspace_key,
@@ -538,11 +696,22 @@ function projectView(row: D1ProjectRow): TaskProjectView {
 }
 
 function publicProject(row: D1ProjectRow) {
+  const activeSprint =
+    row.active_sprint_json === undefined ? undefined : parseSprintJson(row.active_sprint_json);
   return {
     color: row.color,
     icon: row.icon,
     parentProjectKey: row.parent_project_key,
     isFavorite: Boolean(row.is_favorite),
+    ...(row.default_view === undefined
+      ? {}
+      : {
+          issuePrefix: row.issue_prefix ?? null,
+          issueCounter: row.issue_counter ?? 0,
+          defaultView: row.default_view,
+          sprintsEnabled: Boolean(row.sprints_enabled),
+          activeSprint: activeSprint ?? null,
+        }),
 
     key: row.project_key,
     name: row.name,
@@ -670,32 +839,61 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     const userId = await this.userId(context);
     if (!userId) return { outcome: 'not-found' as const };
     const trimmed = reference.trim();
+    const agile = await agileSchemaAvailable(this.db);
+    const keyColumns = agile ? 't.id, t.task_key, t.seq, t.issue_key' : 't.id, t.task_key, t.seq';
     let row = await this.db
       .prepare(
-        `SELECT t.task_key, t.seq FROM tasks t
+        `SELECT ${keyColumns} FROM tasks t
          JOIN projects p ON p.id = t.project_id
          WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL
            AND ${D1_PROJECT_ACCESS}
          LIMIT 1`,
       )
       .bind(trimmed, userId)
-      .first<Pick<D1TaskRow, 'seq' | 'task_key'>>();
+      .first<Pick<D1TaskRow, 'id' | 'seq' | 'task_key' | 'issue_key'>>();
+    if (!row && agile && ISSUE_KEY_PATTERN.test(trimmed)) {
+      const upperKey = trimmed.toUpperCase();
+      row = await this.db
+        .prepare(
+          `SELECT ${keyColumns} FROM tasks t
+           JOIN projects p ON p.id = t.project_id
+           WHERE (
+             t.issue_key = ?
+             OR EXISTS (
+               SELECT 1 FROM task_key_aliases a
+               WHERE a.task_id = t.id AND a.alias = ? COLLATE NOCASE
+             )
+           )
+             AND t.archived_at IS NULL AND p.archived_at IS NULL
+             AND ${D1_PROJECT_ACCESS}
+           LIMIT 1`,
+        )
+        .bind(upperKey, upperKey, userId)
+        .first<Pick<D1TaskRow, 'id' | 'seq' | 'task_key' | 'issue_key'>>();
+    }
     const sequence = /^(?:T-)?([1-9][0-9]*)$/i.exec(trimmed)?.[1];
     if (!row && sequence) {
       row = await this.db
         .prepare(
-          `SELECT t.task_key, t.seq FROM tasks t
+          `SELECT ${keyColumns} FROM tasks t
            JOIN projects p ON p.id = t.project_id
            WHERE t.seq = ? AND t.archived_at IS NULL AND p.archived_at IS NULL
              AND ${D1_PROJECT_ACCESS}
            LIMIT 1`,
         )
         .bind(Number(sequence), userId)
-        .first<Pick<D1TaskRow, 'seq' | 'task_key'>>();
+        .first<Pick<D1TaskRow, 'id' | 'seq' | 'task_key' | 'issue_key'>>();
     }
-    return row
-      ? { outcome: 'resolved' as const, reference: taskReference(row) }
-      : { outcome: 'not-found' as const };
+    if (!row) return { outcome: 'not-found' as const };
+    const aliases = agile
+      ? (
+          await this.db
+            .prepare('SELECT alias FROM task_key_aliases WHERE task_id = ? ORDER BY created_at')
+            .bind(row.id)
+            .all<{ alias: string }>()
+        ).results.map((entry) => entry.alias)
+      : [];
+    return { outcome: 'resolved' as const, reference: taskReference(row, aliases) };
   }
 
   async listTasks(query: TaskListQuery, context: TaskAccessContext): Promise<TaskPage> {
@@ -725,9 +923,10 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     // Keep the original per-view ordering and cap. Tool-level filters and the final
     // limit run after the ordered union, so a single globally sorted LIMIT differs.
     if (query.view === 'mcp-union') {
-      const [planning, attachments] = await Promise.all([
+      const [planning, attachments, agile] = await Promise.all([
         taskPlanningAvailable(this.db),
         taskAttachmentsAvailable(this.db),
+        agileSchemaAvailable(this.db),
       ]);
       const statements = mcpTaskViews.flatMap((view) => {
         const statement = this.taskRowsStatement(
@@ -736,6 +935,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
           undefined,
           planning,
           attachments,
+          agile,
         );
         return statement ? [statement] : [];
       });
@@ -785,13 +985,71 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       historyLimit: 100,
     });
     if (!detail) return null;
-    const attachmentsAvailable = await taskAttachmentsAvailable(this.db);
+    const [attachmentsAvailable, agile] = await Promise.all([
+      taskAttachmentsAvailable(this.db),
+      agileSchemaAvailable(this.db),
+    ]);
+    const epicIssues =
+      agile && detail.task.issue_type === 'epic'
+        ? (
+            await this.db
+              .prepare(`SELECT ${d1TaskColumns(false, attachmentsAvailable, agile)}
+            FROM tasks t JOIN projects p ON p.id = t.project_id
+            JOIN workspaces w ON w.id = p.workspace_id
+            LEFT JOIN users u ON u.id = t.assignee_user_id
+            JOIN users creator ON creator.id = t.created_by_user_id
+            WHERE t.epic_id = ? AND t.archived_at IS NULL
+            ORDER BY t.backlog_rank IS NULL, t.backlog_rank, t.sort_key, t.seq`)
+              .bind(detail.task.id)
+              .all<D1TaskRow>()
+          ).results
+        : null;
+    const epicProgress =
+      agile && detail.task.issue_type === 'epic'
+        ? await this.db
+            .prepare(
+              `SELECT
+                 COUNT(*) AS total,
+                 SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS completed,
+                 COALESCE(SUM(story_points), 0) AS totalPoints,
+                 COALESCE(SUM(CASE WHEN status = 'done' THEN story_points ELSE 0 END), 0) AS completedPoints
+               FROM tasks
+               WHERE epic_id = ? AND archived_at IS NULL`,
+            )
+            .bind(detail.task.id)
+            .first<{
+              total: number;
+              completed: number | null;
+              totalPoints: number | null;
+              completedPoints: number | null;
+            }>()
+        : null;
+    const aliases = agile
+      ? (
+          await this.db
+            .prepare('SELECT alias FROM task_key_aliases WHERE task_id = ? ORDER BY created_at')
+            .bind(detail.task.id)
+            .all<{ alias: string }>()
+        ).results.map((entry) => entry.alias)
+      : undefined;
     return {
       task: {
         ...publicD1Task(detail.task, true, userId),
+        ...(aliases ? { aliases } : {}),
+        ...(epicIssues
+          ? {
+              epicIssues: epicIssues.map((row) => publicD1Task(row, false, userId)),
+              epicProgress: {
+                total: Number(epicProgress?.total ?? 0),
+                completed: Number(epicProgress?.completed ?? 0),
+                totalPoints: Number(epicProgress?.totalPoints ?? 0),
+                completedPoints: Number(epicProgress?.completedPoints ?? 0),
+              },
+            }
+          : {}),
         subtasks: (
           await this.db
-            .prepare(`SELECT ${d1TaskColumns(false, attachmentsAvailable)}
+            .prepare(`SELECT ${d1TaskColumns(false, attachmentsAvailable, agile)}
           FROM tasks t JOIN projects p ON p.id = t.project_id
           JOIN workspaces w ON w.id = p.workspace_id
           LEFT JOIN users u ON u.id = t.assignee_user_id
@@ -903,11 +1161,12 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
   }
 
   private async taskRows(query: D1TaskRowQuery, userId: number, page?: D1TaskRowPage) {
-    const [planning, attachments] = await Promise.all([
+    const [planning, attachments, agile] = await Promise.all([
       taskPlanningAvailable(this.db),
       taskAttachmentsAvailable(this.db),
+      agileSchemaAvailable(this.db),
     ]);
-    const statement = this.taskRowsStatement(query, userId, page, planning, attachments);
+    const statement = this.taskRowsStatement(query, userId, page, planning, attachments, agile);
     return statement ? (await statement.all<D1TaskRow>()).results : [];
   }
 
@@ -917,6 +1176,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     page: D1TaskRowPage | undefined,
     planning: boolean,
     attachments: boolean,
+    agile = false,
   ) {
     const clauses = [D1_PROJECT_ACCESS];
     const values: unknown[] = [userId];
@@ -1011,13 +1271,73 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       clauses.push('t.due_date <= ?');
       values.push(query.dueBefore);
     }
+    if (agile && query.sprint) {
+      const sprintFilter = query.sprint.trim();
+      if (sprintFilter === 'none' || sprintFilter === 'backlog') {
+        clauses.push('t.sprint_id IS NULL');
+      } else if (sprintFilter === 'active') {
+        clauses.push(
+          "EXISTS (SELECT 1 FROM sprints sp WHERE sp.id = t.sprint_id AND sp.state = 'active')",
+        );
+      } else if (sprintFilter === 'planning') {
+        clauses.push(
+          "t.parent_task_id IS NULL AND (t.issue_type = 'epic' OR EXISTS (SELECT 1 FROM sprints sp WHERE sp.id = t.sprint_id AND sp.state IN ('planned', 'active')) OR (t.sprint_id IS NULL AND t.status != 'done'))",
+        );
+      } else {
+        clauses.push(
+          'EXISTS (SELECT 1 FROM sprints sp WHERE sp.id = t.sprint_id AND sp.sprint_key = ?)',
+        );
+        values.push(sprintFilter);
+      }
+    }
+    if (agile && query.epic) {
+      const epicFilter = query.epic.trim();
+      if (epicFilter === 'none') {
+        clauses.push('t.epic_id IS NULL');
+      } else {
+        clauses.push(
+          'EXISTS (SELECT 1 FROM tasks ep WHERE ep.id = t.epic_id AND ep.archived_at IS NULL AND (ep.task_key = ? OR ep.issue_key = ?))',
+        );
+        values.push(epicFilter, epicFilter.toUpperCase());
+      }
+    }
+    if (agile && query.issueType) {
+      const types = query.issueType
+        .split(',')
+        .map((value) => value.trim().toLowerCase())
+        .filter((value) => ['epic', 'story', 'task', 'bug', 'subtask'].includes(value));
+      if (types.length > 0) {
+        clauses.push(`t.issue_type IN (${types.map(() => '?').join(', ')})`);
+        values.push(...types);
+      }
+    }
     if (query.search) {
-      clauses.push("(t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')");
-      const escaped = query.search
+      const trimmedSearch = query.search.trim();
+      const seqMatch = /^T-([1-9][0-9]*)$/i.exec(trimmedSearch);
+      const escaped = trimmedSearch
         .replaceAll('\\', '\\\\')
         .replaceAll('%', '\\%')
         .replaceAll('_', '\\_');
-      values.push(`%${escaped}%`, `%${escaped}%`);
+      if (agile && seqMatch?.[1]) {
+        const upperKey = trimmedSearch.toUpperCase();
+        clauses.push(
+          `(t.seq = ? OR t.issue_key = ? OR EXISTS (SELECT 1 FROM task_key_aliases a WHERE a.task_id = t.id AND a.alias = ? COLLATE NOCASE) OR t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')`,
+        );
+        values.push(Number(seqMatch[1]), upperKey, upperKey, `%${escaped}%`, `%${escaped}%`);
+      } else if (agile && ISSUE_KEY_PATTERN.test(trimmedSearch)) {
+        const upperKey = trimmedSearch.toUpperCase();
+        clauses.push(
+          `(t.issue_key = ? OR EXISTS (SELECT 1 FROM task_key_aliases a WHERE a.task_id = t.id AND a.alias = ? COLLATE NOCASE) OR t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')`,
+        );
+        values.push(upperKey, upperKey, `%${escaped}%`, `%${escaped}%`);
+      } else {
+        clauses.push("(t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')");
+        const rawEscaped = query.search
+          .replaceAll('\\', '\\\\')
+          .replaceAll('%', '\\%')
+          .replaceAll('_', '\\_');
+        values.push(`%${rawEscaped}%`, `%${rawEscaped}%`);
+      }
     }
     if (page?.afterSequence !== undefined) {
       clauses.push('t.seq < ?');
@@ -1029,6 +1349,9 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       : '';
     const orderBy: Record<string, string> = {
       manual: 't.manual_sort_key IS NULL, t.manual_sort_key, t.sort_key',
+      ...(agile
+        ? { backlog: 't.backlog_rank IS NULL, t.backlog_rank, t.sort_key, t.seq ASC' }
+        : {}),
       due_asc: `CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date ASC, ${timeOrder} t.created_at DESC, t.seq DESC`,
       due_desc: `CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date DESC, ${timeOrder} t.created_at DESC, t.seq DESC`,
       created_desc: 't.created_at DESC, t.seq DESC',
@@ -1056,7 +1379,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
         : (selectedOrder ?? defaultOrder);
     return this.db
       .prepare(
-        `SELECT ${d1TaskColumns(planning, attachments)}
+        `SELECT ${d1TaskColumns(planning, attachments, agile)}
            FROM tasks t
            JOIN projects p ON p.id = t.project_id
            JOIN workspaces w ON w.id = p.workspace_id
@@ -1074,13 +1397,14 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     userId: number,
     options: D1TaskDetailOptions,
   ): Promise<D1TaskDetailRows | null> {
-    const [planning, attachments] = await Promise.all([
+    const [planning, attachments, agile] = await Promise.all([
       taskPlanningAvailable(this.db),
       taskAttachmentsAvailable(this.db),
+      agileSchemaAvailable(this.db),
     ]);
     const task = await this.db
       .prepare(
-        `SELECT ${d1TaskColumns(planning, attachments)}, t.source_content_json
+        `SELECT ${d1TaskColumns(planning, attachments, agile)}, t.source_content_json
          FROM tasks t
          JOIN projects p ON p.id = t.project_id
          JOIN workspaces w ON w.id = p.workspace_id
@@ -1160,11 +1484,19 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
   }
 
   private async projectRows(userId: number) {
+    const agile = await agileSchemaAvailable(this.db);
     return (
       await this.db
         .prepare(
           `SELECT p.color,p.icon,(SELECT parent.project_key FROM projects parent WHERE parent.id=p.parent_project_id) AS parent_project_key, EXISTS(SELECT 1 FROM user_project_favorites f WHERE f.project_id=p.id AND f.user_id=wm.user_id) AS is_favorite, p.project_key, p.name, p.description, p.visibility, p.project_type,
              p.personal_owner_user_id,
+             ${
+               agile
+                 ? `p.issue_prefix, p.issue_counter, p.default_view, p.sprints_enabled,
+             (SELECT json_object('key', s.sprint_key, 'name', s.name, 'state', s.state, 'startDate', s.start_date, 'endDate', s.end_date)
+              FROM sprints s WHERE s.project_id = p.id AND s.state = 'active' LIMIT 1) AS active_sprint_json,`
+                 : ''
+}
              w.workspace_key, w.name AS workspace_name,
              wm.role AS workspace_role, pm.role AS member_role,
              EXISTS(

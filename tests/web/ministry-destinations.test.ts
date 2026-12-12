@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_EVENT_VOCABULARY,
   type EventVocabulary,
+  intakeNotifyEmailsForMinistry,
+  normalizeEventMinistryKey,
 } from '../../shared/tenant-profile-support';
 import { destinationsForMinistry } from '../../web/src/events/ministry-destinations';
 
@@ -11,6 +13,10 @@ const vocabulary: EventVocabulary = {
     operations: ['North'],
     outreach: ['Online'],
     cafe: ['Café'],
+  },
+  intakeNotifyEmailsByMinistry: {
+    'student ministry': [' Coordinator@Example.org ', 'coordinator@example.org', ''],
+    cafe: ['lead@example.org'],
   },
   defaultDestination: 'North',
 };
@@ -29,5 +35,18 @@ describe('event routing destinations', () => {
   it('falls back to the default destination when nothing is selected', () => {
     expect(destinationsForMinistry('Community Outreach', [], vocabulary)).toEqual(['North']);
     expect(destinationsForMinistry('Anything', [], DEFAULT_EVENT_VOCABULARY)).toEqual(['Main']);
+  });
+
+  it('resolves unique lowercase intake notification emails by normalized ministry name', () => {
+    expect(normalizeEventMinistryKey('  Café  ')).toBe('cafe');
+    expect(intakeNotifyEmailsForMinistry('Student Ministry', vocabulary)).toEqual([
+      'coordinator@example.org',
+    ]);
+    expect(intakeNotifyEmailsForMinistry('  STUDENT MINISTRY ', vocabulary)).toEqual([
+      'coordinator@example.org',
+    ]);
+    expect(intakeNotifyEmailsForMinistry('Café', vocabulary)).toEqual(['lead@example.org']);
+    expect(intakeNotifyEmailsForMinistry('Operations', vocabulary)).toEqual([]);
+    expect(intakeNotifyEmailsForMinistry('Student Ministry', DEFAULT_EVENT_VOCABULARY)).toEqual([]);
   });
 });

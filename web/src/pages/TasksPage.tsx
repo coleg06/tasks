@@ -12,6 +12,7 @@ import {
   usePatchTask,
   useProjects,
   useRescheduleTasks,
+  useSprints,
   useTasks,
 } from '../api/queries';
 import type { TaskPatch, TaskStatus, TaskSummary } from '../api/types';
@@ -20,6 +21,7 @@ import { AssignedEventWork } from '../events/AssignedEventWork';
 import { useHotkeys } from '../hooks/useHotkeys';
 import { ProjectSettingsDialog } from '../projects/ProjectSettingsDialog';
 import { useTasksSearch, useUpdateSearch } from '../router';
+import { ActiveSprintBoard } from '../tasks/ActiveSprintBoard';
 import { BulkActionBar } from '../tasks/BulkActionBar';
 import { CommandPalette } from '../tasks/CommandPalette';
 import { Composer } from '../tasks/Composer';
@@ -27,6 +29,7 @@ import { activeFilterCount, filterTasks } from '../tasks/filters';
 import { type TaskGrouping, taskGroups, taskViewGroups } from '../tasks/grouping';
 import { ProjectTaskSections } from '../tasks/ProjectTaskSections';
 import { ownOverdueTasks } from '../tasks/reschedule';
+import { SprintBacklogView } from '../tasks/SprintBacklogView';
 import { sortCalendarTasks, sortTasks } from '../tasks/sorting';
 import { TaskBoard } from '../tasks/TaskBoard';
 import { TaskCalendar } from '../tasks/TaskCalendar';
@@ -85,6 +88,7 @@ export function TasksPage() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [listOverrideProject, setListOverrideProject] = useState<string>();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [selectionAnchor, setSelectionAnchor] = useState<string>();
   const [focusIndex, setFocusIndex] = useState(0);
@@ -103,24 +107,72 @@ export function TasksPage() {
     return () => window.clearTimeout(timer);
   }, [draftQuery]);
 
+  const activeProject = (projects.data ?? []).find((project) => project.key === search.project);
+  const supportsAgileViews =
+    tenantProfile.tasks.apiMode === 'legacy' &&
+    Boolean(activeProject && activeProject.type !== 'personal');
+  const effectiveLayout: 'list' | 'board' | 'planning' | 'sprint' = (() => {
+    const requested = search.layout;
+    if (requested) {
+      if (!supportsAgileViews && (requested === 'planning' || requested === 'sprint')) {
+        return 'list';
+      }
+      return requested;
+    }
+    if (listOverrideProject && listOverrideProject === activeProject?.key) {
+      return 'list';
+    }
+    if (supportsAgileViews && activeProject?.defaultView) {
+      return activeProject.defaultView;
+    }
+    return 'list';
+  })();
+  const isAgileWorkspaceView = effectiveLayout === 'planning' || effectiveLayout === 'sprint';
+
   const queryFilters = useMemo(
     () => ({
-      view: effectiveView,
+      view: isAgileWorkspaceView ? ('all' as const) : effectiveView,
       ...(search.project ? { project: search.project } : {}),
       ...(search.q ? { q: search.q } : {}),
-      ...(search.sort ? { sort: search.sort } : {}),
+      ...(effectiveLayout === 'sprint'
+        ? { sprint: 'active', sort: search.sort ?? ('backlog' as const) }
+        : effectiveLayout === 'planning'
+          ? { sprint: 'planning', sort: search.sort ?? ('backlog' as const) }
+          : search.sort
+            ? { sort: search.sort }
+            : {}),
       ...(hideAgentTasks ? { hideAgent: true } : {}),
     }),
-    [effectiveView, hideAgentTasks, search.project, search.q, search.sort],
+    [
+      effectiveLayout,
+      effectiveView,
+      hideAgentTasks,
+      isAgileWorkspaceView,
+      search.project,
+      search.q,
+      search.sort,
+    ],
   );
 
   const tasks = useTasks(queryFilters, canViewTasks, rescheduling);
+  const projectSprints = useSprints(
+    activeProject?.key,
+    supportsAgileViews && Boolean(activeProject?.sprintsEnabled),
+  );
+  const projectEpicsQuery = useTasks(
+    {
+      view: 'all',
+      ...(activeProject ? { project: activeProject.key } : {}),
+      issueType: 'epic',
+    },
+    canViewTasks && supportsAgileViews && Boolean(activeProject),
+  );
+  const projectEpics = useMemo(() => projectEpicsQuery.data ?? [], [projectEpicsQuery.data]);
   const assignedEventWork = useAssignedEventWorkItems(
     { ...(search.q ? { q: search.q } : {}) },
     canViewEvents && effectiveView === 'mine',
   );
   const currentEmail = bootstrap.data?.user?.email;
-  const activeProject = (projects.data ?? []).find((project) => project.key === search.project);
   const canConfigureProject =
     features.projects &&
     activeProject &&
@@ -156,8 +208,20 @@ export function TasksPage() {
       ...(search.assignee ? { assignee: search.assignee } : {}),
       ...(search.priority ? { priority: search.priority } : {}),
       ...(search.due ? { due: search.due } : {}),
+      ...(search.issueType ? { issueType: search.issueType } : {}),
+      ...(search.sprint ? { sprint: search.sprint } : {}),
+      ...(search.epic ? { epic: search.epic } : {}),
     }),
-    [search.assignee, search.due, search.priority, search.status, search.label],
+    [
+      search.assignee,
+      search.due,
+      search.epic,
+      search.issueType,
+      search.priority,
+      search.sprint,
+      search.status,
+      search.label,
+    ],
   );
 
   const filteredRows = useMemo(() => {
@@ -181,11 +245,17 @@ export function TasksPage() {
     [effectiveView, filteredRows, search.sort],
   );
 
-  const groups = taskViewGroups(rows, effectiveView, search.group, search.layout, {
-    projects: projects.data ?? [],
-    assignees: assignees.data ?? [],
-    today,
-  });
+  const groups = taskViewGroups(
+    rows,
+    effectiveView,
+    search.group,
+    effectiveLayout === 'board' ? 'board' : 'list',
+    {
+      projects: projects.data ?? [],
+      assignees: assignees.data ?? [],
+      today,
+    },
+  );
   const canEditTask = (task: TaskSummary) =>
     canManage || editableProjects.some((project) => project.key === task.project.key);
   const canUseGroup = (group: (typeof groups)[number]) =>
@@ -284,6 +354,9 @@ export function TasksPage() {
       assignee: undefined,
       priority: undefined,
       due: undefined,
+      issueType: undefined,
+      sprint: undefined,
+      epic: undefined,
       hideAgent: undefined,
     });
   }
@@ -295,6 +368,9 @@ export function TasksPage() {
       <header className="tasks-topbar">
         <div className="tasks-heading">
           <strong className="tasks-page-title">{heading}</strong>
+          {activeProject?.issuePrefix ? (
+            <span className="project-prefix-badge">{activeProject.issuePrefix}</span>
+          ) : null}
           <span className="tasks-count">
             {tasks.isLoading ? '…' : rows.length === total ? total : `${rows.length} of ${total}`}
           </span>
@@ -340,6 +416,40 @@ export function TasksPage() {
         </div>
       </header>
 
+      {supportsAgileViews && activeProject ? (
+        <nav aria-label="Project workspace views" className="project-workspace-tabs">
+          {(
+            [
+              ['list', 'List'],
+              ['board', 'Board'],
+              ['planning', 'Backlog & Sprints'],
+              ['sprint', 'Active Sprint'],
+            ] as const
+          ).map(([tabKey, tabLabel]) => (
+            <button
+              aria-pressed={effectiveLayout === tabKey}
+              className={`project-workspace-tab${effectiveLayout === tabKey ? ' is-active' : ''}`}
+              key={tabKey}
+              onClick={() => {
+                if (tabKey === 'list') {
+                  setListOverrideProject(activeProject.key);
+                  updateSearch({ layout: undefined, viewMode: undefined });
+                } else {
+                  setListOverrideProject(undefined);
+                  updateSearch({ layout: tabKey, viewMode: undefined });
+                }
+              }}
+              type="button"
+            >
+              {tabLabel}
+              {tabKey === 'sprint' && activeProject.activeSprint ? (
+                <span className="tab-sprint-dot" title={activeProject.activeSprint.name} />
+              ) : null}
+            </button>
+          ))}
+        </nav>
+      ) : null}
+
       <div className="tasks-list-toolbar">
         <div className="tasks-query-group">
           <label className="tasks-search">
@@ -371,50 +481,84 @@ export function TasksPage() {
             <>
               <AddFilterMenu
                 assignees={assignees.data ?? []}
+                epics={projectEpics}
                 filters={filters}
                 onChange={(patchFilters) => updateSearch(patchFilters)}
+                sprints={projectSprints.data?.sprints}
               />
-              <fieldset className="task-view-options" aria-label="View options">
-                {(['list', 'board'] as const).map((layout) => (
-                  <button
-                    type="button"
-                    key={layout}
-                    className="button-quiet"
-                    aria-pressed={(search.layout ?? 'list') === layout}
-                    onClick={() => updateSearch({ layout: layout === 'list' ? undefined : layout })}
-                  >
-                    {layout === 'list' ? 'List' : 'Board'}
-                  </button>
-                ))}
-                <label>
-                  Group by{' '}
-                  <select
-                    aria-label="Group by"
-                    value={search.group ?? 'none'}
-                    onChange={(event) =>
-                      updateSearch({
-                        group:
-                          event.target.value === 'none'
-                            ? undefined
-                            : (event.target.value as TaskGrouping),
-                      })
-                    }
-                  >
-                    {taskGroups.map((group) => (
-                      <option key={group} value={group}>
-                        {group === 'none' &&
-                        (effectiveView === 'today' || effectiveView === 'upcoming')
-                          ? 'Agenda (default)'
-                          : group === 'none' && search.layout === 'board'
+              {!supportsAgileViews ? (
+                <fieldset className="task-view-options" aria-label="View options">
+                  {(['list', 'board'] as const).map((layout) => (
+                    <button
+                      type="button"
+                      key={layout}
+                      className="button-quiet"
+                      aria-pressed={effectiveLayout === layout}
+                      onClick={() =>
+                        updateSearch({ layout: layout === 'list' ? undefined : layout })
+                      }
+                    >
+                      {layout === 'list' ? 'List' : 'Board'}
+                    </button>
+                  ))}
+                  <label>
+                    Group by{' '}
+                    <select
+                      aria-label="Group by"
+                      value={search.group ?? 'none'}
+                      onChange={(event) =>
+                        updateSearch({
+                          group:
+                            event.target.value === 'none'
+                              ? undefined
+                              : (event.target.value as TaskGrouping),
+                        })
+                      }
+                    >
+                      {taskGroups.map((group) => (
+                        <option key={group} value={group}>
+                          {group === 'none' &&
+                          (effectiveView === 'today' || effectiveView === 'upcoming')
+                            ? 'Agenda (default)'
+                            : group === 'none' && effectiveLayout === 'board'
+                              ? 'Status (default)'
+                              : group === 'due'
+                                ? 'Due date'
+                                : group[0]?.toUpperCase() + group.slice(1)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </fieldset>
+              ) : !isAgileWorkspaceView ? (
+                <fieldset className="task-view-options" aria-label="View options">
+                  <label>
+                    Group by{' '}
+                    <select
+                      aria-label="Group by"
+                      value={search.group ?? 'none'}
+                      onChange={(event) =>
+                        updateSearch({
+                          group:
+                            event.target.value === 'none'
+                              ? undefined
+                              : (event.target.value as TaskGrouping),
+                        })
+                      }
+                    >
+                      {taskGroups.map((group) => (
+                        <option key={group} value={group}>
+                          {group === 'none' && effectiveLayout === 'board'
                             ? 'Status (default)'
                             : group === 'due'
                               ? 'Due date'
                               : group[0]?.toUpperCase() + group.slice(1)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </fieldset>
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </fieldset>
+              ) : null}
               <TaskSortMenu
                 onChange={(sort) => updateSearch({ sort: sort === 'smart' ? undefined : sort })}
                 value={search.sort ?? 'smart'}
@@ -440,6 +584,7 @@ export function TasksPage() {
         {canViewTasks ? (
           <TaskFilterChips
             assignees={assignees.data ?? []}
+            epics={projectEpics}
             filters={filters}
             onChange={(patchFilters) => updateSearch(patchFilters)}
             onClear={() =>
@@ -450,8 +595,12 @@ export function TasksPage() {
                 assignee: undefined,
                 priority: undefined,
                 due: undefined,
+                issueType: undefined,
+                sprint: undefined,
+                epic: undefined,
               })
             }
+            sprints={projectSprints.data?.sprints}
           />
         ) : null}
       </div>
@@ -567,7 +716,43 @@ export function TasksPage() {
           />
         ) : tasks.isLoading ? (
           skeletonRows.map((id) => <div className="task-row is-skeleton" key={id} />)
-        ) : search.layout === 'board' ? (
+        ) : effectiveLayout === 'planning' && supportsAgileViews && activeProject ? (
+          <SprintBacklogView
+            allTasks={tasks.data ?? []}
+            canConfigureProject={Boolean(canConfigureProject)}
+            canEdit={canManage || editableProjects.some((p) => p.key === activeProject.key)}
+            epics={projectEpics}
+            onAddIssue={(defaults) => {
+              setCalendarDueDate(undefined);
+              setCreationDefaults(defaults);
+              setGuidedCreateOpen(true);
+            }}
+            onOpenBoard={() => updateSearch({ layout: 'sprint' })}
+            onOpenTask={(key) => updateSearch({ task: key })}
+            onSelectEpic={(epicKey) => updateSearch({ epic: epicKey })}
+            project={activeProject}
+            selectedEpic={search.epic}
+            tasks={rows}
+            today={today}
+          />
+        ) : effectiveLayout === 'sprint' && supportsAgileViews && activeProject ? (
+          <ActiveSprintBoard
+            assignees={assignees.data ?? []}
+            calendar={{ now, timezone }}
+            canEdit={canEditTask}
+            onAddIssue={(defaults) => {
+              setCalendarDueDate(undefined);
+              setCreationDefaults(defaults);
+              setGuidedCreateOpen(true);
+            }}
+            onOpenPlanning={() => updateSearch({ layout: 'planning' })}
+            onOpenTask={(key) => updateSearch({ task: key })}
+            project={activeProject}
+            projects={projects.data ?? []}
+            tasks={rows}
+            today={today}
+          />
+        ) : effectiveLayout === 'board' ? (
           <TaskBoard
             calendar={{ now, timezone }}
             groups={groups}
@@ -659,8 +844,10 @@ export function TasksPage() {
 
       <Toast />
       <BulkActionBar
+        epics={projectEpics}
         tasks={visibleSelection}
         projects={editableProjects}
+        sprints={projectSprints.data?.sprints}
         onClear={() => setSelected(new Set())}
         onUpdated={(keys) =>
           setSelected((current) => new Set([...current].filter((key) => !keys.includes(key))))

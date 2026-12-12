@@ -8,18 +8,29 @@ import {
   useAssignees,
   useBootstrap,
   useCreateComment,
+  useCreateTask,
   useDeleteComment,
   usePatchTask,
   useProjects,
+  useSprints,
   useTask,
+  useTasks,
 } from '../api/queries';
-import type { TaskActivity, TaskEffort, TaskPriority, TaskStatus } from '../api/types';
-import { effortLabels, priorityLabels, statusLabels, statusOrder } from '../api/types';
+import type { IssueType, TaskActivity, TaskEffort, TaskPriority, TaskStatus } from '../api/types';
+import {
+  effortLabels,
+  issueTypeLabels,
+  priorityLabels,
+  STORY_POINTS_PRESETS,
+  statusLabels,
+  statusOrder,
+} from '../api/types';
 import { AssigneePicker, Avatar, DuePicker, PriorityDot, StatusGlyph } from '../ui/fields';
 import { Markdown } from '../ui/Markdown';
 import { MentionTextarea } from '../ui/MentionTextarea';
 import { PropertyMenu } from '../ui/PropertyMenu';
 import { InlineText } from './InlineText';
+import { IssueKeyChip, IssueTypeIcon, StoryPointsBadge } from './IssueBadges';
 import { LabelPicker } from './LabelPicker';
 import { Subtasks } from './Subtasks';
 import { TaskAttachments } from './TaskAttachments';
@@ -66,7 +77,11 @@ const activityFieldLabels: Record<string, string> = {
   priority: 'Priority',
   projectKey: 'Project',
   status: 'Status',
-  taskTypes: 'Type',
+  issueType: 'Issue type',
+  storyPoints: 'Story points',
+  sprintKey: 'Sprint',
+  epicKey: 'Epic',
+  taskTypes: 'Categories',
   title: 'Title',
 };
 
@@ -84,6 +99,12 @@ function activityValue(field: string, value: unknown) {
   }
   if (field === 'effort' && typeof value === 'string' && value in effortLabels) {
     return effortLabels[value as TaskEffort];
+  }
+  if (field === 'issueType' && typeof value === 'string' && value in issueTypeLabels) {
+    return issueTypeLabels[value as IssueType];
+  }
+  if (field === 'storyPoints' && typeof value === 'number') {
+    return `${value} pts`;
   }
   if (field === 'recurrence') {
     const parsed = recurrenceSchema.safeParse(value);
@@ -115,6 +136,7 @@ function activityChanges(event: TaskActivity) {
 
 function activityAction(action: string) {
   if (action === 'recurrence_completed') return 'completed an occurrence';
+  if (action === 'sprint_rolled_over') return 'rolled over this issue from a completed sprint';
   if (action === 'archived') return 'archived this task';
   if (action === 'restored') return 'restored this task';
   if (action === 'created') return 'created this task';
@@ -139,6 +161,19 @@ export function TaskDetail({
   const archive = useArchiveTask();
   const detail = task.data;
   const assignees = useAssignees(detail?.project.key);
+  const currentProject = (projects.data ?? []).find((p) => p.key === detail?.project.key);
+  const isLegacyAgile = tenantProfile.tasks.apiMode === 'legacy' && detail?.issueType !== undefined;
+  const sprintsQuery = useSprints(
+    detail?.project.key,
+    isLegacyAgile && Boolean(currentProject?.sprintsEnabled),
+    ['active', 'planned'],
+  );
+  const projectEpics = useTasks(
+    { view: 'all', project: detail?.project.key, issueType: 'epic' },
+    isLegacyAgile && detail?.issueType !== 'epic' && currentProject?.type !== 'personal',
+  );
+  const createEpicIssue = useCreateTask();
+  const [newEpicIssueTitle, setNewEpicIssueTitle] = useState('');
   const createComment = useCreateComment(taskKey);
   const deleteComment = useDeleteComment(taskKey);
   const [commentBody, setCommentBody] = useState('');
@@ -213,7 +248,13 @@ export function TaskDetail({
           }}
         >
           <div className="detail-topbar">
-            <span className="detail-key">{detail?.reference ?? ''}</span>
+            <span className="detail-key">
+              {detail?.issueType ? <IssueTypeIcon type={detail.issueType} size={14} /> : null}
+              {detail?.issueKey ?? detail?.reference ?? ''}
+              {detail?.issueKey ? (
+                <span className="detail-key-secondary">({detail.reference})</span>
+              ) : null}
+            </span>
             <span className="detail-saved" aria-live="polite">
               {patch.isPending
                 ? 'Saving…'
@@ -438,9 +479,133 @@ export function TaskDetail({
                     />
                   </dd>
                 </div>
+                {isLegacyAgile ? (
+                  <>
+                    <div>
+                      <dt>Issue type</dt>
+                      <dd>
+                        {detail.parent ? (
+                          <span className="property-value is-readonly">
+                            <IssueTypeIcon type="subtask" size={14} /> Subtask
+                          </span>
+                        ) : (
+                          <PropertyMenu<IssueType>
+                            ariaLabel="Issue type"
+                            disabled={!canEdit}
+                            onSelect={(issueType) =>
+                              apply(
+                                issueType === 'epic'
+                                  ? { issueType, sprintKey: null, epicKey: null }
+                                  : { issueType },
+                              )
+                            }
+                            options={(['task', 'story', 'bug', 'epic'] as const).map((type) => ({
+                              value: type,
+                              label: issueTypeLabels[type],
+                              icon: <IssueTypeIcon type={type} size={13} />,
+                            }))}
+                            trigger={
+                              <>
+                                <IssueTypeIcon type={detail.issueType ?? 'task'} size={13} />
+                                {issueTypeLabels[detail.issueType ?? 'task']}
+                              </>
+                            }
+                            value={detail.issueType ?? 'task'}
+                          />
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Story points</dt>
+                      <dd>
+                        <PropertyMenu<string>
+                          ariaLabel="Story points"
+                          disabled={!canEdit}
+                          onSelect={(value) =>
+                            apply({ storyPoints: value === '' ? null : Number(value) })
+                          }
+                          options={[
+                            { value: '', label: 'Unestimated' },
+                            ...STORY_POINTS_PRESETS.map((pts) => ({
+                              value: String(pts),
+                              label: `${pts} ${pts === 1 ? 'pt' : 'pts'}`,
+                            })),
+                          ]}
+                          trigger={
+                            detail.storyPoints !== null && detail.storyPoints !== undefined
+                              ? `${detail.storyPoints} pts`
+                              : 'Unestimated'
+                          }
+                          value={
+                            detail.storyPoints !== null && detail.storyPoints !== undefined
+                              ? String(detail.storyPoints)
+                              : ''
+                          }
+                        />
+                      </dd>
+                    </div>
+                    {detail.issueType !== 'epic' &&
+                    !detail.parent &&
+                    (Boolean(currentProject?.sprintsEnabled) || Boolean(detail.sprint)) ? (
+                      <div>
+                        <dt>Sprint</dt>
+                        <dd>
+                          <PropertyMenu<string>
+                            ariaLabel="Sprint"
+                            disabled={!canEdit || detail.sprint?.state === 'completed'}
+                            onSelect={(value) => apply({ sprintKey: value === '' ? null : value })}
+                            options={[
+                              { value: '', label: 'Product backlog' },
+                              ...(sprintsQuery.data?.sprints ?? [])
+                                .filter((sprint) => sprint.state !== 'completed')
+                                .map((sprint) => ({
+                                  value: sprint.key,
+                                  label: `${sprint.name} (${sprint.state})`,
+                                })),
+                              ...(detail.sprint &&
+                              !(sprintsQuery.data?.sprints ?? []).some(
+                                (s) => s.state !== 'completed' && s.key === detail.sprint?.key,
+                              )
+                                ? [
+                                    {
+                                      value: detail.sprint.key,
+                                      label: `${detail.sprint.name} (${detail.sprint.state})`,
+                                    },
+                                  ]
+                                : []),
+                            ]}
+                            trigger={detail.sprint ? detail.sprint.name : 'Product backlog'}
+                            value={detail.sprint?.key ?? ''}
+                          />
+                        </dd>
+                      </div>
+                    ) : null}
+                    {detail.issueType !== 'epic' && currentProject?.type !== 'personal' ? (
+                      <div>
+                        <dt>Epic</dt>
+                        <dd>
+                          <PropertyMenu<string>
+                            ariaLabel="Epic"
+                            disabled={!canEdit}
+                            onSelect={(value) => apply({ epicKey: value === '' ? null : value })}
+                            options={[
+                              { value: '', label: 'No epic' },
+                              ...(projectEpics.data ?? []).map((epic) => ({
+                                value: epic.key,
+                                label: `${epic.issueKey ?? epic.reference} · ${epic.title}`,
+                              })),
+                            ]}
+                            trigger={detail.epic ? detail.epic.title : 'No epic'}
+                            value={detail.epic?.key ?? ''}
+                          />
+                        </dd>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
                 {detail.taskTypes.length ? (
                   <div>
-                    <dt>Type</dt>
+                    <dt>Categories</dt>
                     <dd>
                       <span className="property-value is-readonly">
                         {detail.taskTypes.join(', ')}
@@ -486,6 +651,88 @@ export function TaskDetail({
                   </section>
                 )}
               </section>
+
+              {detail.issueType === 'epic' ? (
+                <section className="detail-section epic-issues-section">
+                  <h2>
+                    Issues in this epic
+                    <span className="count">
+                      {detail.epicProgress?.completed ?? 0}/{detail.epicProgress?.total ?? 0}
+                    </span>
+                  </h2>
+                  {detail.epicProgress && detail.epicProgress.total > 0 ? (
+                    <div className="epic-progress-summary">
+                      <span>
+                        {detail.epicProgress.completed}/{detail.epicProgress.total} done ·{' '}
+                        {detail.epicProgress.completedPoints}/{detail.epicProgress.totalPoints} pts
+                      </span>
+                      <div className="sprint-progress-bar" aria-hidden="true">
+                        <div
+                          className="sprint-progress-fill"
+                          style={{
+                            width: `${Math.round((detail.epicProgress.completed / detail.epicProgress.total) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
+                  {(detail.epicIssues ?? []).length > 0 ? (
+                    <ul className="epic-issues-list">
+                      {(detail.epicIssues ?? []).map((child) => (
+                        <li key={child.key}>
+                          <button
+                            className="epic-child-button"
+                            onClick={() => onOpen?.(child.key)}
+                            type="button"
+                          >
+                            <IssueTypeIcon type={child.issueType} size={13} />
+                            <IssueKeyChip task={child} />
+                            <span className="epic-child-title">{child.title}</span>
+                            <StoryPointsBadge points={child.storyPoints} />
+                            <StatusGlyph status={child.status} />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="detail-empty">No issues linked to this epic yet.</p>
+                  )}
+                  {canEdit ? (
+                    <form
+                      className="sprint-inline-add"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const title = newEpicIssueTitle.trim();
+                        if (!title || createEpicIssue.isPending) return;
+                        createEpicIssue.mutate(
+                          {
+                            title,
+                            projectKey: detail.project.key,
+                            issueType: 'story',
+                            epicKey: detail.key,
+                          },
+                          { onSuccess: () => setNewEpicIssueTitle('') },
+                        );
+                      }}
+                    >
+                      <input
+                        aria-label="Add issue to this epic"
+                        maxLength={240}
+                        onChange={(event) => setNewEpicIssueTitle(event.target.value)}
+                        placeholder="+ Add story or task to this epic…"
+                        value={newEpicIssueTitle}
+                      />
+                      <button
+                        className="button-quiet"
+                        disabled={createEpicIssue.isPending || !newEpicIssueTitle.trim()}
+                        type="submit"
+                      >
+                        Add
+                      </button>
+                    </form>
+                  ) : null}
+                </section>
+              ) : null}
 
               <Subtasks task={detail} onOpen={onOpen ?? (() => {})} />
               <TaskAttachments

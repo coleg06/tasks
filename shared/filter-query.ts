@@ -82,7 +82,11 @@ export function parseFilterQuery(query: string): FilterNode {
         .slice(colon + 1)
         .trim()
         .toLowerCase();
-      if (!['priority', 'status', 'assigned', 'search'].includes(field))
+      if (
+        !['priority', 'status', 'assigned', 'search', 'type', 'sprint', 'epic', 'points'].includes(
+          field,
+        )
+      )
         return fail(`Unknown filter “${field}”`);
       if (!value) return fail(`Enter a value for ${field}`);
       if (field === 'priority' && !['high', 'medium', 'low', 'critical', 'none'].includes(value))
@@ -101,6 +105,10 @@ export function parseFilterQuery(query: string): FilterNode {
         ].includes(value)
       )
         return fail('Unknown task status');
+      if (field === 'type' && !['epic', 'story', 'task', 'bug', 'subtask'].includes(value))
+        return fail('Use type epic, story, task, bug or subtask');
+      if (field === 'points' && value !== 'none' && !/^(?:[<>]=?)?(?:0|[1-9]\d{0,3})$/.test(value))
+        return fail('Use points:none or a number such as points:5 or points:>3');
       if (field === 'assigned' && !['me', 'none'].includes(value) && !/^\S+@\S+\.\S+$/.test(value))
         return fail('Use assigned:me, assigned:none or an email');
       return { type: 'predicate', field, value };
@@ -138,6 +146,13 @@ export type FilterTask = {
   priority: string | null;
   status: string;
   dueDate: string | null;
+  issueType?: string;
+  issueKey?: string | null;
+  reference?: string;
+  storyPoints?: number | null;
+  sprint?: { key: string; name: string; state?: string } | null;
+  sprints?: readonly { key: string; name: string; state?: string; status?: string }[];
+  epic?: { key: string; reference?: string; issueKey?: string | null; title?: string } | null;
   assignee?: { email: string | null } | null;
   labels?: readonly { name: string; slug?: string }[];
   tags?: readonly string[];
@@ -163,8 +178,43 @@ export function evaluateFilterQuery(
     const { field, value } = n;
     if (field === 'priority') return (task.priority ?? 'none') === value;
     if (field === 'status') return task.status === value;
+    if (field === 'type') return (task.issueType ?? 'task').toLowerCase() === value;
+    if (field === 'points') {
+      if (value === 'none') return task.storyPoints === null || task.storyPoints === undefined;
+      if (task.storyPoints === null || task.storyPoints === undefined) return false;
+      if (value.startsWith('>=')) return task.storyPoints >= Number(value.slice(2));
+      if (value.startsWith('<=')) return task.storyPoints <= Number(value.slice(2));
+      if (value.startsWith('>')) return task.storyPoints > Number(value.slice(1));
+      if (value.startsWith('<')) return task.storyPoints < Number(value.slice(1));
+      return task.storyPoints === Number(value);
+    }
+    if (field === 'sprint') {
+      const sprints = [
+        ...(task.sprint ? [task.sprint] : []),
+        ...(task.sprints ?? []).filter((entry) => entry.key !== task.sprint?.key),
+      ];
+      if (value === 'none') return sprints.length === 0;
+      if (value === 'active')
+        return sprints.some(
+          (s) => s.state === 'active' || ('status' in s && s.status === 'active'),
+        );
+      if (value === 'planned') return sprints.some((s) => s.state === 'planned');
+      return sprints.some((s) => s.key.toLowerCase() === value || s.name.toLowerCase() === value);
+    }
+    if (field === 'epic') {
+      if (value === 'none') return !task.epic;
+      if (!task.epic) return false;
+      return (
+        task.epic.key.toLowerCase() === value ||
+        task.epic.reference?.toLowerCase() === value ||
+        task.epic.issueKey?.toLowerCase() === value ||
+        task.epic.title?.toLowerCase() === value
+      );
+    }
     if (field === 'search')
-      return `${task.title} ${task.description ?? ''}`.toLowerCase().includes(value);
+      return `${task.title} ${task.description ?? ''} ${task.issueKey ?? ''} ${task.reference ?? ''}`
+        .toLowerCase()
+        .includes(value);
     if (field === 'label')
       return (
         (task.labels ?? []).some(

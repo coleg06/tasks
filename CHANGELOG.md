@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.14.2
+
+- Fix native app sign-in rejecting the "Connect app" consent with `csrf_rejected`: the consent page now uses `Referrer-Policy: same-origin`, so browsers send its real `Origin` instead of `null` on the form POST. Native API responses keep `no-referrer`.
+
+## 1.14.1
+
+- Add a Print button and dedicated `@media print` stylesheet to the Event workspace detail view so submitted event requests print cleanly in standalone and embedded views.
+- Add optional tenant-configurable `events.intakeNotifyEmailsByMinistry` routing so active workspace members with event access can be notified when a new event request is submitted for a matching ministry.
+- Add opt-in staged portal event work intake (`/api/integrations/portal/event-work`) for atomic work-intent delivery.
+
 ## 1.13.8
 
 - Contain hidden checkbox and file inputs inside `.switch` and `.event-file-picker` labels and clip shell overflow so toggling event registration controls never shifts the viewport off-screen.

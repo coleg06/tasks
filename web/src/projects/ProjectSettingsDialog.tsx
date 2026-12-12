@@ -3,7 +3,8 @@ import { tenantProfile } from '../../../shared/tenant-profile';
 import { ApiError } from '../api/client';
 import { useCustomizationMutation } from '../api/customization';
 import { usePatchProject, useProjectMembers, useUpdateProjectMember } from '../api/queries';
-import type { Project } from '../api/types';
+import type { Project, ProjectDefaultView } from '../api/types';
+import { PROJECT_DEFAULT_VIEWS, projectDefaultViewLabels } from '../api/types';
 import { Modal } from '../ui/Modal';
 import { type ProjectAppearance, ProjectCustomizationFields } from './ProjectCustomizationFields';
 
@@ -25,11 +26,15 @@ export function ProjectSettingsDialog({
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description);
   const [visibility, setVisibility] = useState<'workspace' | 'private'>(project.visibility);
+  const [issuePrefix, setIssuePrefix] = useState(project.issuePrefix ?? '');
+  const [defaultView, setDefaultView] = useState<ProjectDefaultView>(project.defaultView ?? 'list');
+  const [sprintsEnabled, setSprintsEnabled] = useState(Boolean(project.sprintsEnabled));
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<'viewer' | 'editor' | 'owner'>('viewer');
   const members = useProjectMembers(open ? project.key : undefined);
   const update = usePatchProject(project.key);
   const updateMember = useUpdateProjectMember(project.key);
+  const prefixLocked = (project.issueCounter ?? 0) > 0;
 
   useEffect(() => {
     if (!open) return;
@@ -41,6 +46,9 @@ export function ProjectSettingsDialog({
     setName(project.name);
     setDescription(project.description);
     setVisibility(project.visibility);
+    setIssuePrefix(project.issuePrefix ?? '');
+    setDefaultView(project.defaultView ?? 'list');
+    setSprintsEnabled(Boolean(project.sprintsEnabled));
   }, [
     open,
     project.description,
@@ -49,11 +57,23 @@ export function ProjectSettingsDialog({
     project.color,
     project.icon,
     project.parentProjectKey,
+    project.issuePrefix,
+    project.defaultView,
+    project.sprintsEnabled,
   ]);
 
   function saveDetails(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    update.mutate({ name, description, visibility, ...appearance });
+    const cleanedPrefix = issuePrefix.trim().toUpperCase() || null;
+    update.mutate({
+      name,
+      description,
+      visibility,
+      ...appearance,
+      ...(prefixLocked ? {} : { issuePrefix: cleanedPrefix }),
+      defaultView,
+      sprintsEnabled,
+    });
   }
 
   function saveMember(event: FormEvent<HTMLFormElement>) {
@@ -133,6 +153,43 @@ export function ProjectSettingsDialog({
               <option value="workspace">All staff with Tasks access</option>
               <option value="private">Invited members only</option>
             </select>
+          </label>
+          <label htmlFor="project-settings-prefix">
+            Issue key prefix
+            <input
+              disabled={prefixLocked}
+              id="project-settings-prefix"
+              maxLength={10}
+              onChange={(event) => setIssuePrefix(event.target.value.toUpperCase())}
+              pattern="[A-Za-z][A-Za-z0-9]{1,9}"
+              placeholder="e.g. ENG, OPS, WEB"
+              value={issuePrefix}
+            />
+            {prefixLocked ? (
+              <small>Locked once issues have been numbered ({project.issueCounter} issued).</small>
+            ) : null}
+          </label>
+          <label htmlFor="project-settings-default-view">
+            Default view
+            <select
+              id="project-settings-default-view"
+              onChange={(event) => setDefaultView(event.target.value as ProjectDefaultView)}
+              value={defaultView}
+            >
+              {PROJECT_DEFAULT_VIEWS.map((view) => (
+                <option key={view} value={view}>
+                  {projectDefaultViewLabels[view]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <input
+              checked={sprintsEnabled}
+              onChange={(event) => setSprintsEnabled(event.target.checked)}
+              type="checkbox"
+            />
+            Enable sprints & backlog planning
           </label>
           <ProjectCustomizationFields
             projectKey={project.key}

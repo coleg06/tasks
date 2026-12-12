@@ -62,6 +62,19 @@ export type TenantProfileExtensions = {
       /** Additional private shared projects a signed request may select. */
       allowedProjectKeys?: readonly string[];
     };
+    /** Staged event work. Absent: receiver disabled. Phase 1 accepts dev only. */
+    portalEventWork?: {
+      actorEmail: string;
+      teams: Partial<
+        Record<
+          'promotion' | 'av' | 'facilities' | 'registration',
+          {
+            projectKey: string;
+            assigneeEmail: string;
+          }
+        >
+      >;
+    };
     /** Event-intake assistant. Absent: no model endpoint is accepted. */
     eventAssist?: {
       /** Hostnames of the model endpoint EVENT_AI_ENDPOINT may point at. */
@@ -77,6 +90,8 @@ export type EventVocabulary = {
   ministryPresets: readonly string[];
   /** Destination (campus) selected for a ministry, by lower-case unaccented ministry name. */
   destinationsByMinistry: Readonly<Record<string, readonly string[]>>;
+  /** Active workspace user emails notified when a new event is submitted for a ministry, by lower-case unaccented ministry name. */
+  intakeNotifyEmailsByMinistry: Readonly<Record<string, readonly string[]>>;
   /** Destinations (campuses) an event or the assistant may name. */
   destinations: readonly string[];
   defaultDestination: string;
@@ -106,6 +121,7 @@ export type EventVocabulary = {
 export const DEFAULT_EVENT_VOCABULARY: EventVocabulary = {
   ministryPresets: ['General'],
   destinationsByMinistry: {},
+  intakeNotifyEmailsByMinistry: {},
   destinations: ['Main', 'Online'],
   defaultDestination: 'Main',
   defaultLocation: 'Main location',
@@ -157,4 +173,28 @@ export function tenantEventVocabulary(profile: TenantProfile = tenantProfile): E
     ),
   );
   return { ...DEFAULT_EVENT_VOCABULARY, ...defined };
+}
+
+export function normalizeEventMinistryKey(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function intakeNotifyEmailsForMinistry(
+  ministry: string,
+  vocabulary: EventVocabulary = tenantEventVocabulary(tenantProfile),
+): string[] {
+  const key = normalizeEventMinistryKey(ministry);
+  if (!key) return [];
+  const configured = vocabulary.intakeNotifyEmailsByMinistry[key];
+  if (!configured?.length) return [];
+  const unique = new Set<string>();
+  for (const raw of configured) {
+    const email = raw.trim().toLowerCase();
+    if (email) unique.add(email);
+  }
+  return [...unique];
 }

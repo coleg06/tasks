@@ -84,4 +84,10 @@ describe.skipIf(tenantProfile.tasks.apiMode !== 'legacy')('native exchange on re
       )?.revoked_at,
     ).toBeGreaterThan(0);
   });
+  it('lets the consent form send its real Origin while keeping the API referrer-free', async () => {
+    const page = await app.request(`${origin}/auth/native/authorize`, {}, env);
+    expect(page.headers.get('Referrer-Policy')).toBe('same-origin');
+    const api = await app.request(`${origin}/api/native/v1/discovery`, {}, env);
+    expect(api.headers.get('Referrer-Policy')).toBe('no-referrer');
+  });
 });

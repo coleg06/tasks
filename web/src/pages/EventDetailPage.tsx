@@ -20,6 +20,7 @@ import {
   PackageCheck,
   Pencil,
   Plus,
+  Printer,
   Save,
   Send,
   ShieldCheck,
@@ -1020,7 +1021,12 @@ export function EventDetailPage() {
                 <MapPin /> {event.location}
               </span>
               {event.canEdit ? (
-                <StageControl event={event} />
+                <>
+                  <StageControl event={event} />
+                  <span className="event-print-stage">
+                    <CircleDashed aria-hidden="true" /> {eventStageLabels[event.stage]}
+                  </span>
+                </>
               ) : (
                 <span>
                   <CircleDashed /> {eventStageLabels[event.stage]}
@@ -1028,16 +1034,25 @@ export function EventDetailPage() {
               )}
             </div>
           </div>
-          <span className={`event-readiness-badge readiness-${readinessTone}`}>
-            {event.readiness === 'ready' ? (
-              <CheckCircle2 />
-            ) : overdueRequirements ? (
-              <AlertTriangle />
-            ) : (
-              <Clock3 />
-            )}
-            {readinessLabel}
-          </span>
+          <div className="event-detail-header-actions">
+            <button
+              className="button-quiet event-print-button"
+              onClick={() => window.print()}
+              type="button"
+            >
+              <Printer aria-hidden="true" /> Print
+            </button>
+            <span className={`event-readiness-badge readiness-${readinessTone}`}>
+              {event.readiness === 'ready' ? (
+                <CheckCircle2 />
+              ) : overdueRequirements ? (
+                <AlertTriangle />
+              ) : (
+                <Clock3 />
+              )}
+              {readinessLabel}
+            </span>
+          </div>
         </div>
       </header>
 

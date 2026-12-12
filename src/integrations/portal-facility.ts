@@ -8,6 +8,7 @@ import { constantTimeEqual } from '../auth/google';
 import { SESSION_COOKIE, verifySession } from '../auth/session';
 import type { Env } from '../env';
 import { requireTasksSession } from '../identity/context';
+import { agileSchemaAvailable, issueKeyAssignmentStatements } from '../persistence/agile-schema';
 import { D1_PROJECT_ACCESS } from '../persistence/d1-task-backend';
 import { publicOrigin } from '../runtime/identity-config';
 import { sortKey } from '../tasks/service';
@@ -319,6 +320,7 @@ export async function ingestPortalFacilityRequest(context: AppContext) {
     const timestamp = new Date().toISOString();
     const priority = payload.urgency.startsWith('Urgent') ? 'high' : 'medium';
     const dueDate = payload.needed_by || null;
+    const hasAgile = await agileSchemaAvailable(context.env.DB);
     try {
       await context.env.DB.batch([
         context.env.DB.prepare(`INSERT INTO tasks (
@@ -345,6 +347,7 @@ export async function ingestPortalFacilityRequest(context: AppContext) {
           timestamp,
           timestamp,
         ),
+        ...(hasAgile ? issueKeyAssignmentStatements(context.env.DB, config.project_id, key) : []),
         context.env.DB.prepare(`INSERT INTO task_events (task_id, actor_user_id, action, changes_json)
           SELECT id, ?, 'created', ? FROM tasks WHERE task_key = ?`).bind(
           config.actor_user_id,

@@ -17,6 +17,13 @@ import {
 } from '../ui/fields';
 import { PropertyMenu } from '../ui/PropertyMenu';
 import { taskStatusHelp } from '../ui/statusHelp';
+import {
+  EpicBadge,
+  IssueKeyChip,
+  IssueTypeIcon,
+  SprintBadge,
+  StoryPointsBadge,
+} from './IssueBadges';
 import { useTaskCalendar } from './useTaskCalendar';
 
 const statusOptions = statusOrder.map((status) => ({
@@ -152,7 +159,14 @@ export function TaskRow({
 
         <div className="task-row-heading">
           <button className="task-row-open" onClick={() => onOpen(task.key)} type="button">
+            {task.issueType && task.issueType !== 'task' ? (
+              <IssueTypeIcon type={task.issueType} size={13} />
+            ) : null}
+            {task.issueKey ? <IssueKeyChip task={task} /> : null}
             <span className="task-row-title">{task.title}</span>
+            <StoryPointsBadge points={task.storyPoints} />
+            <EpicBadge epic={task.epic} />
+            <SprintBadge sprint={task.sprint} />
             {(task.attachmentCount ?? 0) > 0 && (
               <span title={`${task.attachmentCount} attachments`}>
                 <Paperclip aria-hidden="true" size={13} /> {task.attachmentCount}

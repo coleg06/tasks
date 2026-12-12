@@ -1,4 +1,6 @@
+import { generateKeyBetween } from 'fractional-indexing';
 import type { Context } from 'hono';
+import type { IssueType, ProjectDefaultView } from '../../shared/agile';
 import {
   computeNextOccurrence,
   localCalendarDate,
@@ -20,6 +22,14 @@ import {
   taskUrl,
   type UserNotification,
 } from '../notifications/email';
+import {
+  agileConstraintError,
+  agileListFilterRequested,
+  agileProjectWriteRequested,
+  agileSchemaAvailable,
+  agileTaskWriteRequested,
+  issueKeyAssignmentStatements,
+} from '../persistence/agile-schema';
 import { auditChanges, auditStatement } from '../persistence/d1-audit';
 import {
   type D1CommentRow as CommentRow,
@@ -150,9 +160,16 @@ function scheduleNotifications(context: AppContext, notifications: UserNotificat
   );
 }
 
-async function editableProject(context: AppContext, userId: number, projectKey: string) {
+async function editableProject(
+  context: AppContext,
+  userId: number,
+  projectKey: string,
+  hasAgile = false,
+) {
   return context.env.DB.prepare(
-    `SELECT p.id, p.workspace_id, p.project_key, p.project_type, p.personal_owner_user_id
+    `SELECT p.id, p.workspace_id, p.project_key, p.project_type, p.personal_owner_user_id${
+      hasAgile ? ', p.issue_prefix, p.sprints_enabled' : ''
+    }
      FROM projects p
      WHERE p.project_key = ? AND p.archived_at IS NULL AND ${projectEditAccess}`,
   )
@@ -163,6 +180,8 @@ async function editableProject(context: AppContext, userId: number, projectKey: 
       project_key: string;
       project_type: 'shared' | 'personal';
       personal_owner_user_id: number | null;
+      issue_prefix?: string | null;
+      sprints_enabled?: number;
     }>();
 }
 
@@ -199,7 +218,20 @@ export async function createProject(context: AppContext) {
     icon?: unknown;
     parentProjectKey?: unknown;
     favorite?: unknown;
+    issuePrefix?: unknown;
+    defaultView?: unknown;
+    sprintsEnabled?: unknown;
   }>();
+  const hasAgile = await agileSchemaAvailable(context.env.DB);
+  if (!hasAgile && agileProjectWriteRequested(input)) {
+    return context.json(
+      {
+        error: 'agile_migration_required',
+        message: 'Project agile settings are unavailable until the database upgrade completes.',
+      },
+      503,
+    );
+  }
   const name = typeof input.name === 'string' ? input.name.trim().slice(0, 80) : '';
   const description =
     typeof input.description === 'string' ? input.description.trim().slice(0, 500) : '';
@@ -210,6 +242,9 @@ export async function createProject(context: AppContext) {
     color: input.color,
     icon: input.icon,
     parentProjectKey: input.parentProjectKey,
+    issuePrefix: input.issuePrefix,
+    defaultView: input.defaultView,
+    sprintsEnabled: input.sprintsEnabled,
     name,
   });
   if (!customization.success) return context.json({ error: 'invalid_project_settings' }, 400);
@@ -234,6 +269,14 @@ export async function createProject(context: AppContext) {
     workspace.id,
   );
   if (parent === false) return context.json({ error: 'invalid_parent_project' }, 400);
+  if (hasAgile && customization.data.issuePrefix) {
+    const prefixTaken = await context.env.DB.prepare(
+      'SELECT 1 AS taken FROM projects WHERE issue_prefix = ?',
+    )
+      .bind(customization.data.issuePrefix)
+      .first<{ taken: number }>();
+    if (prefixTaken) return context.json({ error: 'issue_prefix_exists' }, 409);
+  }
   const prefix =
     name
       .normalize('NFKD')
@@ -248,12 +291,17 @@ export async function createProject(context: AppContext) {
     typeof input.key === 'string'
       ? input.key
       : `${prefix}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`;
+  const issuePrefix = customization.data.issuePrefix ?? null;
+  const defaultView: ProjectDefaultView = customization.data.defaultView ?? 'list';
+  const sprintsEnabled = customization.data.sprintsEnabled ?? false;
   try {
     await context.env.DB.batch([
       context.env.DB.prepare(
         `INSERT INTO projects (
-        workspace_id, project_key, name, description, visibility, created_by_user_id, color, icon, parent_project_id
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        workspace_id, project_key, name, description, visibility, created_by_user_id, color, icon, parent_project_id${
+          hasAgile ? ', issue_prefix, default_view, sprints_enabled' : ''
+        }
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?${hasAgile ? ', ?, ?, ?' : ''})`,
       ).bind(
         workspace.id,
         projectKey,
@@ -264,6 +312,7 @@ export async function createProject(context: AppContext) {
         customization.data.color ?? null,
         customization.data.icon ?? null,
         parent?.id ?? null,
+        ...(hasAgile ? [issuePrefix, defaultView, sprintsEnabled ? 1 : 0] : []),
       ),
       context.env.DB.prepare(
         `INSERT INTO project_members (project_id, user_id, role)
@@ -275,14 +324,34 @@ export async function createProject(context: AppContext) {
       auditStatement(context, identity.auditUserId, 'project', projectKey, 'project.created', {
         name,
         visibility,
+        ...(hasAgile ? { issuePrefix, defaultView, sprintsEnabled } : {}),
       }),
     ]);
   } catch (error) {
-    if (isUniqueViolation(error)) return context.json({ error: 'project_key_exists' }, 409);
+    if (isUniqueViolation(error)) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes('issue_prefix')) {
+        return context.json({ error: 'issue_prefix_exists' }, 409);
+      }
+      return context.json({ error: 'project_key_exists' }, 409);
+    }
+    const mapped = agileConstraintError(error);
+    if (mapped) return context.json({ error: mapped.code }, mapped.status);
     throw error;
   }
   await publishInvalidation(context, 'project', projectKey);
-  return context.json({ project: { key: projectKey, name, description, visibility } }, 201);
+  return context.json(
+    {
+      project: {
+        key: projectKey,
+        name,
+        description,
+        visibility,
+        ...(hasAgile ? { issuePrefix, defaultView, sprintsEnabled } : {}),
+      },
+    },
+    201,
+  );
 }
 
 export async function updateProject(context: AppContext) {
@@ -292,9 +361,21 @@ export async function updateProject(context: AppContext) {
   if (!parsed.success) {
     return context.json({ error: 'invalid_project_settings', issues: parsed.error.issues }, 400);
   }
+  const hasAgile = await agileSchemaAvailable(context.env.DB);
+  if (!hasAgile && agileProjectWriteRequested(parsed.data)) {
+    return context.json(
+      {
+        error: 'agile_migration_required',
+        message: 'Project agile settings are unavailable until the database upgrade completes.',
+      },
+      503,
+    );
+  }
   const projectKey = context.req.param('projectKey') ?? '';
   const project = await context.env.DB.prepare(
-    `SELECT p.id, p.workspace_id, p.color, p.icon, p.parent_project_id, p.name, p.description, p.visibility, p.project_type
+    `SELECT p.id, p.workspace_id, p.color, p.icon, p.parent_project_id, p.name, p.description, p.visibility, p.project_type${
+      hasAgile ? ', p.issue_prefix, p.issue_counter, p.default_view, p.sprints_enabled' : ''
+    }
      FROM projects p
      JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
      LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
@@ -319,6 +400,10 @@ export async function updateProject(context: AppContext) {
       description: string;
       visibility: 'workspace' | 'private';
       project_type: 'shared' | 'personal';
+      issue_prefix?: string | null;
+      issue_counter?: number;
+      default_view?: ProjectDefaultView;
+      sprints_enabled?: number;
     }>();
   if (!project) return context.json({ error: 'forbidden' }, 403);
   if (project.project_type === 'personal') {
@@ -333,6 +418,38 @@ export async function updateProject(context: AppContext) {
     project.id,
   );
   if (parent === false) return context.json({ error: 'invalid_parent_project' }, 400);
+
+  const currentIssuePrefix = project.issue_prefix ?? null;
+  const nextIssuePrefix =
+    parsed.data.issuePrefix === undefined ? currentIssuePrefix : parsed.data.issuePrefix;
+  const nextDefaultView = parsed.data.defaultView ?? project.default_view ?? 'list';
+  const nextSprintsEnabled =
+    parsed.data.sprintsEnabled === undefined
+      ? Boolean(project.sprints_enabled)
+      : parsed.data.sprintsEnabled;
+
+  if (hasAgile) {
+    if (nextIssuePrefix !== currentIssuePrefix && Number(project.issue_counter ?? 0) > 0) {
+      return context.json({ error: 'issue_prefix_locked' }, 409);
+    }
+    if (nextIssuePrefix && nextIssuePrefix !== currentIssuePrefix) {
+      const taken = await context.env.DB.prepare(
+        'SELECT 1 AS taken FROM projects WHERE issue_prefix = ? AND id != ?',
+      )
+        .bind(nextIssuePrefix, project.id)
+        .first<{ taken: number }>();
+      if (taken) return context.json({ error: 'issue_prefix_exists' }, 409);
+    }
+    if (!nextSprintsEnabled && project.sprints_enabled) {
+      const openSprint = await context.env.DB.prepare(
+        "SELECT 1 AS open FROM sprints WHERE project_id = ? AND state IN ('planned', 'active') LIMIT 1",
+      )
+        .bind(project.id)
+        .first<{ open: number }>();
+      if (openSprint) return context.json({ error: 'active_or_planned_sprints_exist' }, 409);
+    }
+  }
+
   const next = {
     color: parsed.data.color === undefined ? project.color : parsed.data.color,
     icon: parsed.data.icon === undefined ? project.icon : parsed.data.icon,
@@ -341,17 +458,49 @@ export async function updateProject(context: AppContext) {
     name: parsed.data.name ?? project.name,
     description: parsed.data.description ?? project.description,
     visibility: parsed.data.visibility ?? project.visibility,
+    ...(hasAgile
+      ? {
+          issue_prefix: nextIssuePrefix,
+          default_view: nextDefaultView,
+          sprints_enabled: nextSprintsEnabled ? 1 : 0,
+        }
+      : {}),
   };
   const changes = Object.fromEntries(
     Object.entries(next).filter(([key, value]) => value !== project[key as keyof typeof project]),
   );
-  if (Object.keys(changes).length === 0) {
-    return context.json({ project: { key: projectKey, ...next } });
+  const hasKeylessTasks =
+    hasAgile && nextIssuePrefix !== null
+      ? Boolean(
+          await context.env.DB.prepare(
+            'SELECT 1 AS pending FROM tasks WHERE project_id = ? AND issue_key IS NULL LIMIT 1',
+          )
+            .bind(project.id)
+            .first<{ pending: number }>(),
+        )
+      : false;
+  if (Object.keys(changes).length === 0 && !hasKeylessTasks) {
+    return context.json({
+      project: {
+        key: projectKey,
+        ...next,
+        ...(hasAgile
+          ? {
+              issuePrefix: nextIssuePrefix,
+              defaultView: nextDefaultView,
+              sprintsEnabled: nextSprintsEnabled,
+            }
+          : {}),
+      },
+    });
   }
 
-  await context.env.DB.batch([
+  const shouldBackfillKeys = hasAgile && nextIssuePrefix !== null && hasKeylessTasks;
+  const statements: SqlStatement[] = [
     context.env.DB.prepare(
-      `UPDATE projects SET name = ?, description = ?, visibility = ?, color=?, icon=?, parent_project_id=?,
+      `UPDATE projects SET name = ?, description = ?, visibility = ?, color=?, icon=?, parent_project_id=?${
+        hasAgile ? ', issue_prefix = ?, default_view = ?, sprints_enabled = ?' : ''
+      },
        updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`,
     ).bind(
       next.name,
@@ -360,8 +509,38 @@ export async function updateProject(context: AppContext) {
       next.color,
       next.icon,
       next.parent_project_id,
+      ...(hasAgile ? [nextIssuePrefix, nextDefaultView, nextSprintsEnabled ? 1 : 0] : []),
       project.id,
     ),
+  ];
+  if (shouldBackfillKeys && nextIssuePrefix) {
+    statements.push(
+      context.env.DB.prepare(
+        `UPDATE projects
+         SET issue_counter = issue_counter + (
+           SELECT COUNT(*) FROM tasks WHERE project_id = ? AND issue_key IS NULL
+         )
+         WHERE id = ?`,
+      ).bind(project.id, project.id),
+      context.env.DB.prepare(
+        `WITH ranked AS (
+           SELECT id,
+             ROW_NUMBER() OVER (ORDER BY seq ASC, id ASC) AS rn,
+             COUNT(*) OVER () AS total
+           FROM tasks
+           WHERE project_id = ? AND issue_key IS NULL
+         )
+         UPDATE tasks
+         SET issue_key = ? || '-' || (
+           (SELECT issue_counter FROM projects WHERE id = ?)
+           - (SELECT total FROM ranked WHERE ranked.id = tasks.id)
+           + (SELECT rn FROM ranked WHERE ranked.id = tasks.id)
+         )
+         WHERE id IN (SELECT id FROM ranked)`,
+      ).bind(project.id, nextIssuePrefix, project.id),
+    );
+  }
+  statements.push(
     auditStatement(
       context,
       identity.auditUserId,
@@ -370,9 +549,31 @@ export async function updateProject(context: AppContext) {
       'project.updated',
       changes,
     ),
-  ]);
+  );
+  try {
+    await context.env.DB.batch(statements);
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      return context.json({ error: 'issue_prefix_exists' }, 409);
+    }
+    const mapped = agileConstraintError(error);
+    if (mapped) return context.json({ error: mapped.code }, mapped.status);
+    throw error;
+  }
   await publishInvalidation(context, 'project', projectKey);
-  return context.json({ project: { key: projectKey, ...next } });
+  return context.json({
+    project: {
+      key: projectKey,
+      ...next,
+      ...(hasAgile
+        ? {
+            issuePrefix: nextIssuePrefix,
+            defaultView: nextDefaultView,
+            sprintsEnabled: nextSprintsEnabled,
+          }
+        : {}),
+    },
+  });
 }
 
 export async function listProjectMembers(context: AppContext) {
@@ -481,6 +682,40 @@ export async function listProjectAssignees(context: AppContext) {
   return assignees ? context.json({ assignees }) : context.json({ error: 'not_found' }, 404);
 }
 
+async function resolveSprintId(
+  context: AppContext,
+  projectId: number,
+  sprintKey: string | null | undefined,
+): Promise<{ id: number; key: string } | null | false> {
+  if (!sprintKey) return null;
+  const sprint = await context.env.DB.prepare(
+    `SELECT id, sprint_key FROM sprints
+     WHERE project_id = ? AND sprint_key = ? AND state IN ('planned', 'active')`,
+  )
+    .bind(projectId, sprintKey)
+    .first<{ id: number; sprint_key: string }>();
+  return sprint ? { id: sprint.id, key: sprint.sprint_key } : false;
+}
+
+async function resolveEpicId(
+  context: AppContext,
+  projectId: number,
+  epicKey: string | null | undefined,
+  selfTaskId?: number,
+): Promise<{ id: number; key: string } | null | false> {
+  if (!epicKey) return null;
+  const epic = await context.env.DB.prepare(
+    `SELECT id, task_key FROM tasks
+     WHERE project_id = ? AND issue_type = 'epic' AND archived_at IS NULL
+       AND (task_key = ? OR issue_key = ? COLLATE NOCASE)
+     LIMIT 1`,
+  )
+    .bind(projectId, epicKey, epicKey)
+    .first<{ id: number; task_key: string }>();
+  if (!epic || (selfTaskId !== undefined && epic.id === selfTaskId)) return false;
+  return { id: epic.id, key: epic.task_key };
+}
+
 export async function listTasks(context: AppContext) {
   const identity = await requireTasksSession(context);
   if (!identity) return context.json({ error: 'unauthorized' }, 401);
@@ -490,6 +725,21 @@ export async function listTasks(context: AppContext) {
   const project = (context.req.query('project') ?? '').trim().slice(0, 40);
   const requestedSort = (context.req.query('sort') ?? '').trim();
   const hideAgentTasks = context.req.query('hideAgent') === '1';
+  const sprint = (context.req.query('sprint') ?? '').trim().slice(0, 80) || undefined;
+  const epic = (context.req.query('epic') ?? '').trim().slice(0, 80) || undefined;
+  const issueType = (context.req.query('issueType') ?? '').trim().slice(0, 80) || undefined;
+  if (
+    agileListFilterRequested({ sprint, epic, issueType, sort: requestedSort }) &&
+    !(await agileSchemaAvailable(context.env.DB))
+  ) {
+    return context.json(
+      {
+        error: 'agile_migration_required',
+        message: 'Sprint and issue filters are unavailable until the database upgrade completes.',
+      },
+      503,
+    );
+  }
   const tasks = await taskReadBackend(context).listTasksForApi(
     {
       view: mcpTaskViewUnionRequests.has(context.req.raw) ? 'mcp-union' : view,
@@ -497,6 +747,9 @@ export async function listTasks(context: AppContext) {
       project,
       sort: requestedSort,
       hideAgentTasks,
+      ...(sprint ? { sprint } : {}),
+      ...(epic ? { epic } : {}),
+      ...(issueType ? { issueType } : {}),
     },
     taskAccessContext(identity),
   );
@@ -520,7 +773,10 @@ export async function createTask(context: AppContext) {
   const parsed = taskMutationSchema.safeParse(await context.req.json());
   if (!parsed.success)
     return context.json({ error: 'invalid_task', issues: parsed.error.issues }, 400);
-  const hasPlanning = await taskPlanningAvailable(context.env.DB);
+  const [hasPlanning, hasAgile] = await Promise.all([
+    taskPlanningAvailable(context.env.DB),
+    agileSchemaAvailable(context.env.DB),
+  ]);
   if (!hasPlanning && planningWriteRequested(parsed.data)) {
     return context.json(
       {
@@ -530,18 +786,54 @@ export async function createTask(context: AppContext) {
       503,
     );
   }
+  if (!hasAgile && agileTaskWriteRequested(parsed.data)) {
+    return context.json(
+      {
+        error: 'agile_migration_required',
+        message: 'Agile issue fields are unavailable until the database upgrade completes.',
+      },
+      503,
+    );
+  }
+  const resolvedIssueType: IssueType =
+    parsed.data.issueType ?? (parsed.data.parentTaskKey ? 'subtask' : 'task');
+  if (
+    (parsed.data.parentTaskKey && resolvedIssueType !== 'subtask') ||
+    (!parsed.data.parentTaskKey && resolvedIssueType === 'subtask')
+  ) {
+    return context.json({ error: 'invalid_issue_type' }, 400);
+  }
+  if (resolvedIssueType === 'epic' && parsed.data.sprintKey) {
+    return context.json({ error: 'epic_cannot_join_sprint' }, 400);
+  }
+  if (resolvedIssueType === 'epic' && parsed.data.epicKey) {
+    return context.json({ error: 'invalid_epic' }, 400);
+  }
+  if (parsed.data.parentTaskKey && parsed.data.sprintKey) {
+    return context.json({ error: 'subtask_cannot_join_sprint' }, 400);
+  }
   const input = {
     ...parsed.data,
+    issueType: resolvedIssueType,
+    storyPoints: parsed.data.storyPoints ?? null,
+    sprintKey: parsed.data.sprintKey ?? null,
+    epicKey: parsed.data.epicKey ?? null,
     dueTime: parsed.data.dueTime ?? null,
     dueTimezone: parsed.data.dueTimezone ?? null,
     durationMinutes: parsed.data.durationMinutes ?? null,
     deadlineDate: parsed.data.deadlineDate ?? null,
   };
   if (!validTaskPlanning(input)) return context.json({ error: 'invalid_planning' }, 400);
-  const project = await editableProject(context, identity.user.id, input.projectKey);
+  const project = await editableProject(context, identity.user.id, input.projectKey, hasAgile);
   if (!project) return context.json({ error: 'forbidden' }, 403);
   const relation = await relationships(context, project.id, input.parentTaskKey, input.sectionKey);
   if (relation.error) return context.json({ error: relation.error }, 400);
+  const resolvedSprint = hasAgile
+    ? await resolveSprintId(context, project.id, input.sprintKey)
+    : null;
+  if (resolvedSprint === false) return context.json({ error: 'invalid_sprint' }, 400);
+  const resolvedEpic = hasAgile ? await resolveEpicId(context, project.id, input.epicKey) : null;
+  if (resolvedEpic === false) return context.json({ error: 'invalid_epic' }, 400);
   const requestedAssignee = await resolveAssignee(
     context,
     project.workspace_id,
@@ -589,14 +881,30 @@ export async function createTask(context: AppContext) {
     taskKey,
     title: input.title,
   });
+  let initialBacklogRank: string | null = null;
+  if (hasAgile) {
+    const lastRankRow = await context.env.DB.prepare(
+      `SELECT backlog_rank FROM tasks
+       WHERE project_id = ? AND sprint_id IS ? AND parent_task_id IS ? AND archived_at IS NULL
+         AND backlog_rank IS NOT NULL
+       ORDER BY backlog_rank DESC LIMIT 1`,
+    )
+      .bind(project.id, resolvedSprint?.id ?? null, relation.parentId)
+      .first<{ backlog_rank: string }>();
+    try {
+      initialBacklogRank = generateKeyBetween(lastRankRow?.backlog_rank ?? null, null);
+    } catch {
+      initialBacklogRank = null;
+    }
+  }
   const statements: SqlStatement[] = [
     context.env.DB.prepare(
       `${input.mutationKey ? 'INSERT OR IGNORE' : 'INSERT'} INTO tasks (
         task_key, seq, title, description, status, priority, effort, assignee_user_id,
-        created_by_user_id, recurrence_json, due_date, ${hasPlanning ? 'due_time, due_timezone, duration_minutes, deadline_date,' : ''} sort_key, completed_at, source_metadata_json,
+        created_by_user_id, recurrence_json, due_date, ${hasPlanning ? 'due_time, due_timezone, duration_minutes, deadline_date,' : ''} ${hasAgile ? 'issue_type, story_points, sprint_id, epic_id, backlog_rank,' : ''} sort_key, completed_at, source_metadata_json,
         workspace_id, project_id, created_at, updated_at, parent_task_id, section_id
        ) VALUES (
-        ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM tasks), ?, ?, ?, ?, ?, ?, ?, ?, ?, ${hasPlanning ? '?, ?, ?, ?,' : ''} ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM tasks), ?, ?, ?, ?, ?, ?, ?, ?, ?, ${hasPlanning ? '?, ?, ?, ?,' : ''} ${hasAgile ? '?, ?, ?, ?, ?,' : ''} ?, ?, ?, ?, ?, ?, ?, ?, ?
        )`,
     ).bind(
       taskKey,
@@ -612,6 +920,15 @@ export async function createTask(context: AppContext) {
       ...(hasPlanning
         ? [input.dueTime, input.dueTimezone, input.durationMinutes, input.deadlineDate]
         : []),
+      ...(hasAgile
+        ? [
+            input.issueType,
+            input.storyPoints,
+            resolvedSprint?.id ?? null,
+            resolvedEpic?.id ?? null,
+            initialBacklogRank,
+          ]
+        : []),
       sortKey(input.status, input.priority, input.dueDate, taskKey),
       input.status === 'done' ? timestamp : null,
       JSON.stringify(metadata),
@@ -623,6 +940,7 @@ export async function createTask(context: AppContext) {
       relation.sectionId,
     ),
     context.env.DB.prepare('SELECT changes() AS task_inserted'),
+    ...(hasAgile ? issueKeyAssignmentStatements(context.env.DB, project.id, taskKey) : []),
     ...(labelIds ?? []).map((labelId) =>
       context.env.DB.prepare(
         `INSERT OR IGNORE INTO task_labels(task_id,label_id) SELECT id,? FROM tasks WHERE task_key=? AND version=1 AND NOT EXISTS(SELECT 1 FROM task_events WHERE task_id=tasks.id AND action='created')`,
@@ -637,6 +955,9 @@ export async function createTask(context: AppContext) {
            WHERE existing.task_id = t.id AND existing.action = 'created'
          )`,
     ).bind(identity.user.id, JSON.stringify(changes), taskKey),
+  ];
+  const eventInsertionIndex = statements.length;
+  statements.push(
     context.env.DB.prepare('SELECT changes() AS event_inserted'),
     auditStatement(
       context,
@@ -648,7 +969,7 @@ export async function createTask(context: AppContext) {
       requestId,
       true,
     ),
-  ];
+  );
   if (assignmentNotification) {
     const outbox = taskNotificationOutboxStatement(context.env, assignmentNotification, requestId);
     if (outbox) statements.push(outbox);
@@ -657,7 +978,7 @@ export async function createTask(context: AppContext) {
   const createdTaskResultIndex = statements.length;
   statements.push(
     context.env.DB.prepare(
-      `SELECT ${taskColumns(hasPlanning, hasAttachments)}
+      `SELECT ${taskColumns(hasPlanning, hasAttachments, hasAgile)}
        FROM tasks t
        JOIN projects p ON p.id = t.project_id
        JOIN workspaces w ON w.id = p.workspace_id
@@ -666,12 +987,19 @@ export async function createTask(context: AppContext) {
        WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL`,
     ).bind(taskKey),
   );
-  const results = await context.env.DB.batch(statements);
+  let results: Awaited<ReturnType<typeof context.env.DB.batch>>;
+  try {
+    results = await context.env.DB.batch(statements);
+  } catch (error) {
+    const mapped = agileConstraintError(error);
+    if (mapped) return context.json({ error: mapped.code }, mapped.status);
+    throw error;
+  }
   // D1 meta.changes includes work performed by the FTS triggers, so it is not a
   // reliable one-row insert signal. SQLite changes() excludes trigger effects and
   // is captured immediately after INSERT OR IGNORE inside the same batch.
   const insertion = results[1]?.results?.[0] as { task_inserted?: number } | undefined;
-  const eventInsertion = results[3 + (labelIds?.length ?? 0)]?.results?.[0] as
+  const eventInsertion = results[eventInsertionIndex]?.results?.[0] as
     | { event_inserted?: number }
     | undefined;
   const newlyCreated = Number(insertion?.task_inserted ?? 0) === 1;
@@ -722,9 +1050,12 @@ async function updateTaskFields(
 ) {
   const identity = await requireTasksSession(context);
   if (!identity) return context.json({ error: 'unauthorized' }, 401);
-  const hasPlanning = await taskPlanningAvailable(context.env.DB);
+  const [hasPlanning, hasAgile] = await Promise.all([
+    taskPlanningAvailable(context.env.DB),
+    agileSchemaAvailable(context.env.DB),
+  ]);
   const current = await context.env.DB.prepare(
-    `SELECT t.id, t.title, t.description, t.status, t.priority, t.effort, t.due_date, t.recurrence_json, t.recurrence_count, ${hasPlanning ? 't.due_time, t.due_timezone, t.duration_minutes, t.deadline_date,' : ''} t.version,
+    `SELECT t.id, t.title, t.description, t.status, t.priority, t.effort, t.due_date, t.recurrence_json, t.recurrence_count, ${hasPlanning ? 't.due_time, t.due_timezone, t.duration_minutes, t.deadline_date,' : ''} ${hasAgile ? 't.issue_type, t.story_points, t.issue_key, t.sprint_id, t.epic_id, (SELECT sprint_key FROM sprints WHERE id = t.sprint_id) AS sprint_key, (SELECT task_key FROM tasks WHERE id = t.epic_id AND archived_at IS NULL) AS epic_key,' : ''} t.version,
        t.assignee_user_id, au.email AS assignee_email, t.source_metadata_json,
        (SELECT task_key FROM tasks WHERE id = t.parent_task_id) AS parent_key,
        (SELECT section_key FROM project_sections WHERE id = t.section_id) AS section_key,
@@ -747,6 +1078,13 @@ async function updateTaskFields(
       due_timezone: string | null;
       duration_minutes: number | null;
       deadline_date: string | null;
+      issue_type?: IssueType;
+      story_points?: number | null;
+      issue_key?: string | null;
+      sprint_id?: number | null;
+      epic_id?: number | null;
+      sprint_key?: string | null;
+      epic_key?: string | null;
       recurrence_json: string | null;
       recurrence_count: number;
       assignee_user_id: number | null;
@@ -785,15 +1123,25 @@ async function updateTaskFields(
       503,
     );
   }
+  if (!hasAgile && agileTaskWriteRequested(patch)) {
+    return context.json(
+      {
+        error: 'agile_migration_required',
+        message: 'Agile issue fields are unavailable until the database upgrade completes.',
+      },
+      503,
+    );
+  }
   const projectKey = patch.projectKey ?? current.project_key;
-  const project = await editableProject(context, identity.user.id, projectKey);
+  const projectChanged = projectKey !== current.project_key;
+  const project = await editableProject(context, identity.user.id, projectKey, hasAgile);
   if (!project) return context.json({ error: 'invalid_project' }, 400);
   const parentTaskKey =
     patch.parentTaskKey === undefined ? current.parent_key : patch.parentTaskKey;
   const sectionKey = patch.sectionKey === undefined ? current.section_key : patch.sectionKey;
   const relation = await relationships(context, project.id, parentTaskKey, sectionKey, current.id);
   if (relation.error) return context.json({ error: relation.error }, 400);
-  if (projectKey !== current.project_key) {
+  if (projectChanged) {
     const child = await context.env.DB.prepare(
       'SELECT id FROM tasks WHERE parent_task_id = ? LIMIT 1',
     )
@@ -801,6 +1149,79 @@ async function updateTaskFields(
       .first();
     if (child) return context.json({ error: 'invalid_parent' }, 400);
   }
+  const currentIssueType: IssueType = current.issue_type ?? 'task';
+  const nextIssueType: IssueType =
+    patch.issueType !== undefined
+      ? patch.issueType
+      : parentTaskKey
+        ? 'subtask'
+        : currentIssueType === 'subtask'
+          ? 'task'
+          : currentIssueType;
+  const currentSprintKey = current.sprint_key ?? null;
+  const currentEpicKey = current.epic_key ?? null;
+  const requestedSprintKey =
+    patch.sprintKey !== undefined ? patch.sprintKey : projectChanged ? null : currentSprintKey;
+  const requestedEpicKey =
+    patch.epicKey !== undefined ? patch.epicKey : projectChanged ? null : currentEpicKey;
+  let nextSprintId: number | null = current.sprint_id ?? null;
+  let nextSprintKey: string | null = currentSprintKey;
+  let nextEpicId: number | null = current.epic_id ?? null;
+  let nextEpicKey: string | null = currentEpicKey;
+
+  if (hasAgile) {
+    if (
+      (parentTaskKey && nextIssueType !== 'subtask') ||
+      (!parentTaskKey && nextIssueType === 'subtask')
+    ) {
+      return context.json({ error: 'invalid_issue_type' }, 400);
+    }
+    if (currentIssueType === 'epic' && (nextIssueType !== 'epic' || projectChanged)) {
+      const epicChild = await context.env.DB.prepare(
+        'SELECT id FROM tasks WHERE epic_id = ? LIMIT 1',
+      )
+        .bind(current.id)
+        .first();
+      if (epicChild) return context.json({ error: 'epic_has_children' }, 409);
+    }
+    if (nextIssueType === 'epic' && requestedSprintKey) {
+      return context.json({ error: 'epic_cannot_join_sprint' }, 400);
+    }
+    if (nextIssueType === 'epic' && requestedEpicKey) {
+      return context.json({ error: 'invalid_epic' }, 400);
+    }
+    if (parentTaskKey && requestedSprintKey) {
+      return context.json({ error: 'subtask_cannot_join_sprint' }, 400);
+    }
+    const sprintUpdating =
+      projectChanged || patch.sprintKey !== undefined || requestedSprintKey !== currentSprintKey;
+    if (sprintUpdating) {
+      if (!requestedSprintKey) {
+        nextSprintId = null;
+        nextSprintKey = null;
+      } else {
+        const resolvedSprint = await resolveSprintId(context, project.id, requestedSprintKey);
+        if (resolvedSprint === false) return context.json({ error: 'invalid_sprint' }, 400);
+        nextSprintId = resolvedSprint?.id ?? null;
+        nextSprintKey = resolvedSprint?.key ?? null;
+      }
+    }
+    const epicUpdating =
+      projectChanged || patch.epicKey !== undefined || requestedEpicKey !== currentEpicKey;
+    if (epicUpdating) {
+      if (!requestedEpicKey) {
+        nextEpicId = null;
+        nextEpicKey = null;
+      } else {
+        const resolvedEpic = await resolveEpicId(context, project.id, requestedEpicKey, current.id);
+        if (resolvedEpic === false) return context.json({ error: 'invalid_epic' }, 400);
+        nextEpicId = resolvedEpic?.id ?? null;
+        nextEpicKey = resolvedEpic?.key ?? null;
+      }
+    }
+  }
+  const nextStoryPoints =
+    patch.storyPoints === undefined ? (current.story_points ?? null) : patch.storyPoints;
   const assigneeEmail =
     project.project_type === 'personal'
       ? identity.user.email
@@ -875,6 +1296,14 @@ async function updateTaskFields(
     dueDate: nextOccurrence ?? occurrenceDueDate,
     assigneeEmail: assigneeEmail?.toLowerCase() ?? null,
     projectKey,
+    ...(hasAgile
+      ? {
+          issueType: nextIssueType,
+          storyPoints: nextStoryPoints,
+          sprintKey: nextSprintKey,
+          epicKey: nextEpicKey,
+        }
+      : {}),
     taskTypes: Array.isArray(metadata.taskTypes) ? metadata.taskTypes : [],
   };
   const before = {
@@ -890,6 +1319,14 @@ async function updateTaskFields(
     ...currentPlanning,
     assigneeEmail: current.assignee_email,
     projectKey: current.project_key,
+    ...(hasAgile
+      ? {
+          issueType: currentIssueType,
+          storyPoints: current.story_points ?? null,
+          sprintKey: currentSprintKey,
+          epicKey: currentEpicKey,
+        }
+      : {}),
     taskTypes: Array.isArray(parseJson(current.source_metadata_json).taskTypes)
       ? parseJson(current.source_metadata_json).taskTypes
       : [],
@@ -928,13 +1365,38 @@ async function updateTaskFields(
     taskKey,
     title: next.title,
   });
+  const moveKeySql =
+    hasAgile && projectChanged
+      ? project.issue_prefix
+        ? ", issue_key = (SELECT issue_prefix || '-' || issue_counter FROM projects WHERE id = ?)"
+        : ', issue_key = NULL'
+      : '';
+  const containerChanged =
+    hasAgile && (projectChanged || nextSprintId !== (current.sprint_id ?? null));
+  let reassignedBacklogRank: string | null = null;
+  if (containerChanged) {
+    const lastRankRow = await context.env.DB.prepare(
+      `SELECT backlog_rank FROM tasks
+       WHERE project_id = ? AND sprint_id IS ? AND parent_task_id IS ? AND archived_at IS NULL
+         AND backlog_rank IS NOT NULL AND id != ?
+       ORDER BY backlog_rank DESC LIMIT 1`,
+    )
+      .bind(project.id, nextSprintId, relation.parentId, current.id)
+      .first<{ backlog_rank: string }>();
+    try {
+      reassignedBacklogRank = generateKeyBetween(lastRankRow?.backlog_rank ?? null, null);
+    } catch {
+      reassignedBacklogRank = null;
+    }
+  }
+  const backlogRankSql = containerChanged ? ', backlog_rank = ?' : '';
   const statements: SqlStatement[] = [
     context.env.DB.prepare(
       `UPDATE tasks SET
         title = ?, description = ?, status = ?, priority = ?, effort = ?,
-        recurrence_json = ?, recurrence_count = ?, assignee_user_id = ?, due_date = ?, ${hasPlanning ? 'due_time = ?, due_timezone = ?, duration_minutes = ?, deadline_date = ?,' : ''} sort_key = ?,
+        recurrence_json = ?, recurrence_count = ?, assignee_user_id = ?, due_date = ?, ${hasPlanning ? 'due_time = ?, due_timezone = ?, duration_minutes = ?, deadline_date = ?,' : ''} ${hasAgile ? 'issue_type = ?, story_points = ?, sprint_id = ?, epic_id = ?,' : ''} sort_key = ?,
         completed_at = CASE WHEN ? = 'done' THEN COALESCE(completed_at, ?) ELSE NULL END,
-        source_metadata_json = ?, workspace_id = ?, project_id = ?, parent_task_id = ?, section_id = ?,
+        source_metadata_json = ?, workspace_id = ?, project_id = ?, parent_task_id = ?, section_id = ?${moveKeySql}${backlogRankSql},
         version = version + 1, updated_at = ?
        WHERE id = ? AND version = ?`,
     ).bind(
@@ -950,6 +1412,7 @@ async function updateTaskFields(
       ...(hasPlanning
         ? [next.dueTime, next.dueTimezone, next.durationMinutes, next.deadlineDate]
         : []),
+      ...(hasAgile ? [nextIssueType, nextStoryPoints, nextSprintId, nextEpicId] : []),
       sortKey(next.status, next.priority, next.dueDate, taskKey),
       next.status,
       timestamp,
@@ -958,6 +1421,8 @@ async function updateTaskFields(
       project.id,
       relation.parentId,
       relation.sectionId,
+      ...(hasAgile && projectChanged && project.issue_prefix ? [project.id] : []),
+      ...(containerChanged ? [reassignedBacklogRank] : []),
       timestamp,
       current.id,
       expectedVersion,
@@ -986,31 +1451,55 @@ async function updateTaskFields(
     const outbox = taskNotificationOutboxStatement(context.env, assignmentNotification, requestId);
     if (outbox) statements.push(outbox);
   }
-  // Guard attachment writes with the original revision inside the same transaction.
-  // Running them before the task UPDATE avoids timestamp collisions on a rejected revision.
-  const labelStatements: SqlStatement[] = [];
+  // Guard attachment and project-move key writes with the original revision inside the same
+  // transaction. Running them before the task UPDATE avoids side effects on a rejected revision.
+  const preStatements: SqlStatement[] = [];
+  if (hasAgile && projectChanged) {
+    if (current.issue_key) {
+      preStatements.push(
+        context.env.DB.prepare(
+          'INSERT OR IGNORE INTO task_key_aliases (alias, task_id) SELECT ?, id FROM tasks WHERE id = ? AND version = ?',
+        ).bind(current.issue_key, current.id, expectedVersion),
+      );
+    }
+    if (project.issue_prefix) {
+      preStatements.push(
+        context.env.DB.prepare(
+          'UPDATE projects SET issue_counter = issue_counter + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND version = ?)',
+        ).bind(project.id, current.id, expectedVersion),
+      );
+    }
+  }
   if (labelIds !== undefined) {
-    labelStatements.push(
+    preStatements.push(
       context.env.DB.prepare(
         `DELETE FROM task_labels WHERE task_id=? AND label_id IN (SELECT id FROM labels WHERE owner_user_id IS NULL OR owner_user_id=?) AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND version=?)`,
       ).bind(current.id, identity.user.id, current.id, expectedVersion),
     );
     for (const id of labelIds)
-      labelStatements.push(
+      preStatements.push(
         context.env.DB.prepare(
           `INSERT OR IGNORE INTO task_labels(task_id,label_id) SELECT id,? FROM tasks WHERE id=? AND version=?`,
         ).bind(id, current.id, expectedVersion),
       );
   }
-  statements.unshift(...labelStatements);
-  const results = await context.env.DB.batch(statements);
+  statements.unshift(...preStatements);
+  let results: Awaited<ReturnType<typeof context.env.DB.batch>>;
+  try {
+    results = await context.env.DB.batch(statements);
+  } catch (error) {
+    const mapped = agileConstraintError(error);
+    if (mapped) return context.json({ error: mapped.code }, mapped.status);
+    throw error;
+  }
   // D1 reports total_changes(), which includes FTS trigger writes, so a committed update is
   // changes > 0 (not exactly 1); zero means the version guard matched no row.
-  if (!results[labelStatements.length]?.meta.changes) {
+  if (!results[preStatements.length]?.meta.changes) {
     const detail = await loadTaskDetail(context, identity, taskKey);
     return context.json({ error: 'version_conflict', ...(detail ?? {}) }, 409);
   }
-  await publishInvalidation(context, 'task', taskKey);
+  if (projectChanged) await publishInvalidation(context, 'project', current.project_key);
+  await publishInvalidation(context, 'task', taskKey, projectKey);
   scheduleTaskWebhooks(context, taskKey, 'task.updated');
   if (assignmentNotification) scheduleNotifications(context, [assignmentNotification]);
   const detail = await loadTaskDetail(context, identity, taskKey);
@@ -1121,7 +1610,14 @@ export async function createComment(context: AppContext) {
     const outbox = taskNotificationOutboxStatement(context.env, notification, requestId);
     if (outbox) statements.push(outbox);
   }
-  const results = await context.env.DB.batch(statements);
+  let results: Awaited<ReturnType<typeof context.env.DB.batch>>;
+  try {
+    results = await context.env.DB.batch(statements);
+  } catch (error) {
+    const mapped = agileConstraintError(error);
+    if (mapped) return context.json({ error: mapped.code }, mapped.status);
+    throw error;
+  }
   if (results[0]?.meta.changes !== 1 || results[1]?.meta.changes !== 1) {
     return context.json({ error: 'comment_creation_failed' }, 500);
   }
@@ -1246,12 +1742,22 @@ async function setTaskArchived(
 ) {
   const identity = await requireTasksSession(context);
   if (!identity) return context.json({ error: 'unauthorized' }, 401);
+  const hasAgile = await agileSchemaAvailable(context.env.DB);
   const current = await context.env.DB.prepare(
-    `SELECT t.id, t.version, t.archived_at FROM tasks t JOIN projects p ON p.id = t.project_id
+    `SELECT t.id, t.version, t.archived_at${
+      hasAgile
+        ? ", (SELECT sprint_key FROM sprints WHERE id = t.sprint_id AND state = 'completed') AS completed_sprint_key"
+        : ''
+    } FROM tasks t JOIN projects p ON p.id = t.project_id
      WHERE t.task_key = ? AND p.archived_at IS NULL AND ${projectEditAccess}`,
   )
     .bind(taskKey, identity.user.id)
-    .first<{ id: number; version: number; archived_at: string | null }>();
+    .first<{
+      id: number;
+      version: number;
+      archived_at: string | null;
+      completed_sprint_key?: string | null;
+    }>();
   if (!current) return context.json({ error: 'forbidden' }, 403);
   if (context.get('mobileAdapter') && !ifMatch)
     return context.json({ error: 'if_match_required' }, 428);
@@ -1264,10 +1770,18 @@ async function setTaskArchived(
   if (Boolean(current.archived_at) === archived)
     return context.json({ key: taskKey, version: current.version });
   const action = archived ? 'archived' : 'restored';
-  const changes = { archived: { before: Boolean(current.archived_at), after: archived } };
+  const clearCompletedSprint = !archived && hasAgile && Boolean(current.completed_sprint_key);
+  const changes: Record<string, { before: unknown; after: unknown }> = {
+    archived: { before: Boolean(current.archived_at), after: archived },
+    ...(clearCompletedSprint
+      ? { sprintKey: { before: current.completed_sprint_key ?? null, after: null } }
+      : {}),
+  };
   const results = await context.env.DB.batch([
     context.env.DB.prepare(
-      `UPDATE tasks SET archived_at = ${archived ? "strftime('%Y-%m-%dT%H:%M:%SZ','now')" : 'NULL'},
+      `UPDATE tasks SET archived_at = ${archived ? "strftime('%Y-%m-%dT%H:%M:%SZ','now')" : 'NULL'},${
+        clearCompletedSprint ? ' sprint_id = NULL,' : ''
+      }
        version = version + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
        WHERE id = ? AND version = ?`,
     ).bind(current.id, current.version),

@@ -16,6 +16,8 @@ const featureMigrations = [
   '0030_task_attachments.sql',
   '0031_task_reminders_and_push.sql',
   '0032_calendar_feeds_and_webhooks.sql',
+  '0033_portal_event_work_intents.sql',
+  '0034_jira_projects_sprints_issues.sql',
 ];
 
 /** Offline rollback only. The complete pre-rollback database is retained in a required backup. */
@@ -29,7 +31,7 @@ export function rollbackTo110(
     throw new Error('Apply all migrations before rollback');
   const added = migrations.filter((m) => m.name >= '0021_').map((m) => m.name);
   if (JSON.stringify(added) !== JSON.stringify(featureMigrations)) {
-    throw new Error('Rollback supports only the bundled migration set through 0032');
+    throw new Error('Rollback supports only the bundled migration set through 0034');
   }
   // VACUUM INTO creates a consistent, complete snapshot and refuses an existing nonempty file.
   // Do this before any destructive statement; all writers/schedulers must already be stopped.
@@ -42,7 +44,35 @@ export function rollbackTo110(
   }
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.exec(`DROP TRIGGER user_webhooks_limit;
+    db.exec(`DROP TRIGGER tasks_agile_update;
+      DROP TRIGGER tasks_agile_insert;
+      DROP TRIGGER sprints_state_machine_update;
+      DROP TRIGGER sprints_shared_project_insert;
+      DROP TRIGGER projects_disable_sprints_guard;
+      DROP TRIGGER projects_issue_prefix_lock;
+      DROP TRIGGER projects_personal_agile_guard_update;
+      DROP TRIGGER projects_personal_agile_guard_insert;
+      DROP INDEX idx_tasks_issue_type;
+      DROP INDEX idx_tasks_epic;
+      DROP INDEX idx_tasks_project_backlog;
+      DROP INDEX idx_tasks_sprint_rank;
+      DROP INDEX uq_tasks_issue_key;
+      DROP TABLE task_key_aliases;
+      ALTER TABLE tasks DROP COLUMN backlog_rank;
+      ALTER TABLE tasks DROP COLUMN issue_key;
+      ALTER TABLE tasks DROP COLUMN epic_id;
+      ALTER TABLE tasks DROP COLUMN sprint_id;
+      ALTER TABLE tasks DROP COLUMN story_points;
+      ALTER TABLE tasks DROP COLUMN issue_type;
+      DROP TABLE sprints;
+      DROP INDEX uq_projects_issue_prefix;
+      ALTER TABLE projects DROP COLUMN sprints_enabled;
+      ALTER TABLE projects DROP COLUMN default_view;
+      ALTER TABLE projects DROP COLUMN issue_counter;
+      ALTER TABLE projects DROP COLUMN issue_prefix;`);
+    db.exec(`DROP TABLE portal_event_work_receipts;
+      DROP TABLE portal_event_work_links;
+      DROP TRIGGER user_webhooks_limit;
       DROP TABLE user_webhooks;
       DROP TABLE calendar_feeds;
       DROP TABLE task_reminders;

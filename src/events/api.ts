@@ -1,6 +1,9 @@
 import type { Context } from 'hono';
 import { tenantProfile } from '../../shared/tenant-profile';
-import { tenantEventVocabulary } from '../../shared/tenant-profile-support';
+import {
+  intakeNotifyEmailsForMinistry,
+  tenantEventVocabulary,
+} from '../../shared/tenant-profile-support';
 import { userHasPermission } from '../auth/permissions';
 import { logApplicationError } from '../logging';
 import {
@@ -135,6 +138,26 @@ async function workspaceForUser(context: AppContext, userId: number) {
   )
     .bind(tenantProfile.workspaceKey, userId)
     .first<{ id: number; workspace_key: string }>();
+}
+
+async function resolveIntakeNotificationRecipients(
+  context: AppContext,
+  workspaceId: number,
+  ministry: string,
+  excludeUserIds: ReadonlySet<number>,
+) {
+  const emails = intakeNotifyEmailsForMinistry(ministry);
+  if (emails.length === 0) return [];
+  const placeholders = emails.map(() => '?').join(', ');
+  const rows = await context.env.DB.prepare(
+    `SELECT DISTINCT u.id
+     FROM users u
+     JOIN workspace_members wm ON wm.workspace_id = ? AND wm.user_id = u.id
+     WHERE u.status = 'active' AND LOWER(u.email) IN (${placeholders})`,
+  )
+    .bind(workspaceId, ...emails)
+    .all<{ id: number }>();
+  return rows.results.map((row) => row.id).filter((id) => !excludeUserIds.has(id));
 }
 
 async function resolveOwner(
@@ -1035,7 +1058,8 @@ export async function createEvent(context: AppContext) {
   );
 
   await context.env.DB.batch(statements);
-  scheduleNotifications(context, [
+  const url = eventUrl(context.env, eventKey);
+  const notifications: UserNotification[] = [
     {
       userId: ownerUserId,
       actorUserId: identity.user.id,
@@ -1046,9 +1070,39 @@ export async function createEvent(context: AppContext) {
       subject: `Event assigned: ${input.title}`,
       heading: 'An event project was assigned to you',
       message: `${input.title} starts ${input.startDate} and includes ${plan.workItems.length} task${plan.workItems.length === 1 ? '' : 's'}.`,
-      url: eventUrl(context.env, eventKey),
+      url,
     },
-  ]);
+  ];
+  const ministryRecipients = await resolveIntakeNotificationRecipients(
+    context,
+    workspace.id,
+    input.ministry,
+    new Set([ownerUserId, identity.user.id]),
+  );
+  if (ministryRecipients.length > 0) {
+    const submitter = await context.env.DB.prepare(
+      `SELECT COALESCE(NULLIF(TRIM(first_name || ' ' || last_name), ''), email) AS name
+       FROM users WHERE id = ?`,
+    )
+      .bind(identity.user.id)
+      .first<{ name: string }>();
+    const submitterName = submitter?.name ?? identity.user.email;
+    for (const recipientUserId of ministryRecipients) {
+      notifications.push({
+        userId: recipientUserId,
+        actorUserId: identity.user.id,
+        kind: 'assignment',
+        entityType: 'event',
+        entityKey: eventKey,
+        dedupeKey: `intake:event:${eventKey}:${recipientUserId}`,
+        subject: `New ${input.ministry} event request: ${input.title}`,
+        heading: `A new ${input.ministry} event request was submitted`,
+        message: `${submitterName} submitted ${input.title} (${input.startDate}, ${input.location}). Open the event to review the details.`,
+        url,
+      });
+    }
+  }
+  scheduleNotifications(context, notifications);
   return context.json({ event: { key: eventKey, reference: `E-${seq}` }, plan }, 201);
 }
 

@@ -16,6 +16,8 @@ import type {
   EventStage,
   EventWorkItemCreate,
   EventWorkItemPatch,
+  ProjectDefaultView,
+  SprintState,
   TaskDetail,
   TaskPatch,
   TaskSummary,
@@ -28,11 +30,15 @@ export type TaskFilters = {
   q?: string | undefined;
   sort?: string | undefined;
   hideAgent?: boolean | undefined;
+  sprint?: string | undefined;
+  epic?: string | undefined;
+  issueType?: string | undefined;
 };
 
 export const keys = {
   bootstrap: ['bootstrap'] as const,
   projects: ['projects'] as const,
+  sprints: (projectKey: string) => ['sprints', projectKey] as const,
   tasks: (filters: TaskFilters) => ['tasks', filters] as const,
   task: (key: string) => ['task', key] as const,
   assignees: (projectKey: string) => ['assignees', projectKey] as const,
@@ -195,6 +201,8 @@ export function usePatchTask() {
         ...(patch.priority === undefined ? {} : { priority: patch.priority }),
         ...(patch.effort === undefined ? {} : { effort: patch.effort }),
         ...(patch.dueDate === undefined ? {} : { dueDate: patch.dueDate }),
+        ...(patch.issueType === undefined ? {} : { issueType: patch.issueType }),
+        ...(patch.storyPoints === undefined ? {} : { storyPoints: patch.storyPoints }),
         ...optimistic,
       });
 
@@ -237,6 +245,7 @@ export function usePatchTask() {
     onSettled: (_data, _error, { key }) => {
       void client.invalidateQueries({ queryKey: ['tasks'] });
       void client.invalidateQueries({ queryKey: keys.task(key) });
+      void client.invalidateQueries({ queryKey: ['sprints'] });
     },
   });
 }
@@ -256,6 +265,7 @@ export function useCreateTask() {
           }).then(() => undefined),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['tasks'] });
+      void client.invalidateQueries({ queryKey: ['sprints'] });
     },
   });
 }
@@ -306,12 +316,98 @@ export function usePatchProject(projectKey: string | undefined) {
       color?: string | null;
       icon?: string | null;
       parentProjectKey?: string | null;
-      name: string;
-      description: string;
-      visibility: 'workspace' | 'private';
+      name?: string;
+      description?: string;
+      visibility?: 'workspace' | 'private';
+      issuePrefix?: string | null;
+      defaultView?: ProjectDefaultView;
+      sprintsEnabled?: boolean;
     }) => api.patchProject(projectKey as string, input),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: keys.projects });
+      if (projectKey) void client.invalidateQueries({ queryKey: keys.sprints(projectKey) });
+      void client.invalidateQueries({ queryKey: ['tasks'] });
+    },
+  });
+}
+
+export function useSprints(projectKey: string | undefined, enabled = true, states?: SprintState[]) {
+  return useQuery({
+    queryKey: [...keys.sprints(projectKey ?? ''), states ?? 'all'],
+    queryFn: () => api.sprints(projectKey as string, states),
+    enabled: Boolean(projectKey) && enabled,
+  });
+}
+
+export function useCreateSprint(projectKey: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: Parameters<typeof api.createSprint>[1]) =>
+      api.createSprint(projectKey, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: keys.sprints(projectKey) });
+      void client.invalidateQueries({ queryKey: keys.projects });
+    },
+  });
+}
+
+export function useUpdateSprint(projectKey: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      sprintKey,
+      ...input
+    }: Parameters<typeof api.updateSprint>[2] & { sprintKey: string }) =>
+      api.updateSprint(projectKey, sprintKey, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: keys.sprints(projectKey) });
+      void client.invalidateQueries({ queryKey: keys.projects });
+      void client.invalidateQueries({ queryKey: ['tasks'] });
+    },
+  });
+}
+
+export function useStartSprint(projectKey: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      sprintKey,
+      ...input
+    }: Parameters<typeof api.startSprint>[2] & { sprintKey: string }) =>
+      api.startSprint(projectKey, sprintKey, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: keys.sprints(projectKey) });
+      void client.invalidateQueries({ queryKey: keys.projects });
+      void client.invalidateQueries({ queryKey: ['tasks'] });
+    },
+  });
+}
+
+export function useCompleteSprint(projectKey: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      sprintKey,
+      ...input
+    }: Parameters<typeof api.completeSprint>[2] & { sprintKey: string }) =>
+      api.completeSprint(projectKey, sprintKey, input),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: keys.sprints(projectKey) });
+      void client.invalidateQueries({ queryKey: keys.projects });
+      void client.invalidateQueries({ queryKey: ['tasks'] });
+      void client.invalidateQueries({ queryKey: ['task'] });
+    },
+  });
+}
+
+export function useDeleteSprint(projectKey: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (sprintKey: string) => api.deleteSprint(projectKey, sprintKey),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: keys.sprints(projectKey) });
+      void client.invalidateQueries({ queryKey: keys.projects });
+      void client.invalidateQueries({ queryKey: ['tasks'] });
     },
   });
 }

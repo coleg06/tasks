@@ -2,6 +2,13 @@ import { usePatchTask } from '../api/queries';
 import type { TaskPatch, TaskSummary } from '../api/types';
 import { Avatar, dueTone, formatDue, PriorityDot } from '../ui/fields';
 import type { TaskGroup } from './grouping';
+import {
+  EpicBadge,
+  IssueKeyChip,
+  IssueTypeIcon,
+  SprintBadge,
+  StoryPointsBadge,
+} from './IssueBadges';
 
 export function TaskBoard({
   groups,
@@ -67,7 +74,13 @@ export function TaskBoard({
           >
             <header>
               <strong>{group.label}</strong>
-              <span>{group.tasks.length}</span>
+              <span>
+                {group.tasks.length}
+                {(() => {
+                  const pts = group.tasks.reduce((sum, item) => sum + (item.storyPoints ?? 0), 0);
+                  return pts > 0 ? ` · ${pts} pts` : '';
+                })()}
+              </span>
             </header>
             <div className="board-cards">
               {group.tasks.map((task) => (
@@ -85,6 +98,11 @@ export function TaskBoard({
                     event.dataTransfer.effectAllowed = 'move';
                   }}
                 >
+                  <div className="board-card-top">
+                    <IssueTypeIcon type={task.issueType} size={13} />
+                    <IssueKeyChip task={task} />
+                    <StoryPointsBadge points={task.storyPoints} />
+                  </div>
                   <button
                     className="board-card-title"
                     type="button"
@@ -92,6 +110,12 @@ export function TaskBoard({
                   >
                     {task.title}
                   </button>
+                  {task.epic || task.sprint ? (
+                    <div className="board-card-badges">
+                      <EpicBadge epic={task.epic} />
+                      <SprintBadge sprint={task.sprint} />
+                    </div>
+                  ) : null}
                   <div className="board-card-meta">
                     <PriorityDot priority={task.priority} />
                     {task.dueDate ? (

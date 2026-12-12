@@ -1,19 +1,23 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import { api } from '../api/client';
-import type { Project, TaskBulkAction, TaskSummary } from '../api/types';
-import { priorityLabels } from '../api/types';
+import type { IssueType, Project, Sprint, TaskBulkAction, TaskSummary } from '../api/types';
+import { issueTypeLabels, priorityLabels } from '../api/types';
 import { DuePicker } from '../ui/fields';
 import { notify } from '../ui/Toast';
 
 export function BulkActionBar({
   tasks,
   projects,
+  sprints = [],
+  epics = [],
   onClear,
   onUpdated,
 }: {
   tasks: TaskSummary[];
   projects: Project[];
+  sprints?: Sprint[] | undefined;
+  epics?: TaskSummary[] | undefined;
   onClear: () => void;
   onUpdated: (keys: string[]) => void;
 }) {
@@ -21,6 +25,7 @@ export function BulkActionBar({
   const refresh = async () => {
     await client.invalidateQueries({ queryKey: ['tasks'] });
     await client.invalidateQueries({ queryKey: ['task'] });
+    await client.invalidateQueries({ queryKey: ['sprints'] });
   };
   const mutation = useMutation({
     mutationFn: (action: TaskBulkAction) =>
@@ -117,6 +122,80 @@ export function BulkActionBar({
             </option>
           ))}
         </select>
+        {tenantProfile.tasks.apiMode === 'legacy' ? (
+          <>
+            <select
+              aria-label="Set issue type for selected tasks"
+              value=""
+              onChange={(event) => {
+                if (event.target.value)
+                  mutation.mutate({
+                    kind: 'issueType',
+                    issueType: event.target.value as IssueType,
+                  });
+              }}
+            >
+              <option value="" disabled>
+                Set type
+              </option>
+              {(['task', 'story', 'bug', 'epic'] as const).map((type) => (
+                <option key={type} value={type}>
+                  {issueTypeLabels[type]}
+                </option>
+              ))}
+            </select>
+            {sprints.filter((s) => s.state !== 'completed').length > 0 ? (
+              <select
+                aria-label="Move selected tasks to sprint"
+                value=""
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value)
+                    mutation.mutate({
+                      kind: 'sprint',
+                      sprintKey: value === '__backlog__' ? null : value,
+                    });
+                }}
+              >
+                <option value="" disabled>
+                  Move sprint
+                </option>
+                <option value="__backlog__">Product backlog</option>
+                {sprints
+                  .filter((s) => s.state !== 'completed')
+                  .map((sprint) => (
+                    <option key={sprint.key} value={sprint.key}>
+                      {sprint.name}
+                    </option>
+                  ))}
+              </select>
+            ) : null}
+            {epics.length > 0 ? (
+              <select
+                aria-label="Assign selected tasks to epic"
+                value=""
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value)
+                    mutation.mutate({
+                      kind: 'epic',
+                      epicKey: value === '__none__' ? null : value,
+                    });
+                }}
+              >
+                <option value="" disabled>
+                  Set epic
+                </option>
+                <option value="__none__">No epic</option>
+                {epics.map((epic) => (
+                  <option key={epic.key} value={epic.key}>
+                    {epic.issueKey ?? epic.reference} · {epic.title}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+          </>
+        ) : null}
         <button type="button" onClick={() => mutation.mutate({ kind: 'archive' })}>
           Archive
         </button>

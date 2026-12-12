@@ -5,6 +5,7 @@ import { tenantExtensions } from '../../shared/tenant-profile-support';
 import { constantTimeEqual } from '../auth/google';
 import type { Env } from '../env';
 import { logApplicationError } from '../logging';
+import { agileSchemaAvailable, issueKeyAssignmentStatements } from '../persistence/agile-schema';
 import type { TaskAppEnv } from '../tasks/api';
 
 type AppContext = Context<TaskAppEnv>;
@@ -219,7 +220,11 @@ export async function ingestPortalSupportTicket(context: AppContext) {
     // zero means INSERT OR IGNORE hit the existing source ticket.
     const created = inserted.meta.changes > 0;
     if (created) {
+      const hasAgile = await agileSchemaAvailable(context.env.DB);
       await context.env.DB.batch([
+        ...(hasAgile
+          ? issueKeyAssignmentStatements(context.env.DB, dependencies.project_id, taskKey)
+          : []),
         context.env.DB.prepare(
           `INSERT INTO task_events (task_id, actor_user_id, action, changes_json)
            SELECT id, ?, 'created', ? FROM tasks WHERE task_key = ?`,

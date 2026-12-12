@@ -111,7 +111,7 @@ describe.each(['worker', 'worker-callable', 'standalone'] as const)(
       const accepted = await rpc(
         await fetch(request(origin, body().padEnd(MCP_MAX_REQUEST_BODY_SIZE, ' '))),
       );
-      expect(accepted.result.tools).toHaveLength(22);
+      expect(accepted.result.tools).toHaveLength(28);
 
       const cancel = vi.fn();
       const stream = new ReadableStream<Uint8Array>({
@@ -263,7 +263,7 @@ describe.each(['worker', 'worker-callable', 'standalone'] as const)(
       expect(second.result.structuredContent.tasks).toEqual([
         { key: 'second', title: 'Second request only' },
       ]);
-      expect((await rpc(await fetch(request(origin, body())))).result.tools).toHaveLength(22);
+      expect((await rpc(await fetch(request(origin, body())))).result.tools).toHaveLength(28);
     });
   },
 );

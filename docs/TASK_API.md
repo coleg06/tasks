@@ -29,6 +29,10 @@ Bodies and responses are JSON. Errors are `{"error": "<code>"}` with an HTTP sta
 | `dueTimezone` | string or null | Optional IANA timezone; required together with `dueTime` and a scheduled date |
 | `durationMinutes` | integer or null | Optional estimate/time block length, 1–525600 minutes |
 | `deadlineDate` | string or null | Independent hard deadline, `YYYY-MM-DD` |
+| `issueType` | enum | `epic`, `story`, `task`, `bug`, `subtask` (default `task`, or `subtask` when `parentTaskKey` is set) |
+| `storyPoints` | integer or null | Optional estimate, 0–1000 |
+| `sprintKey` | string or null | Planned or active sprint key in the same project (not allowed for epics or subtasks) |
+| `epicKey` | string or null | Active epic key or issue key in the same project (not allowed for epics) |
 | `projectKey` | string | a project you can edit tasks in |
 | `taskTypes` | string[] | up to 20 labels of up to 60 characters |
 
@@ -274,6 +278,25 @@ When enabled, the mobile API exposes the same archive, restore and bulk handlers
 `/api/mobile/v1/tasks`, with mobile authentication, idempotency and version preconditions.
 MCP exposes `task_archive`, `task_restore` (canonical task key and version), and `task_bulk`
 (the bulk request shape plus `idempotencyKey`). All require a write credential.
+
+## Projects, sprints, backlogs and issue workflows
+
+Shared projects support optional agile settings on `POST /api/projects`, `PATCH /api/projects/:projectKey`, and `PATCH /api/agent/v1/projects/:projectKey`:
+
+- `issuePrefix`: 2–10 uppercase letters or digits starting with a letter, globally unique across projects. Setting a prefix on an existing project with zero issued keys backfills `issueKey` (`<PREFIX>-<n>`) for existing tasks in sequence order. Once `issueCounter > 0`, the prefix is locked (`409 issue_prefix_locked`). Moving a task to another project records its previous `issueKey` in `task_key_aliases` and assigns a new key if the destination project has a prefix.
+- `defaultView`: `list`, `board`, `planning`, or `sprint`.
+- `sprintsEnabled`: boolean. Personal projects cannot set `issuePrefix` or enable sprints. Disabling sprints while planned or active sprints exist returns `409 active_or_planned_sprints_exist`.
+
+Sprint routes are exposed under `/api/projects/:projectKey/sprints` (session + CSRF) and `/api/agent/v1/projects/:projectKey/sprints` (agent auth + `Idempotency-Key` on writes; mobile API does not expose sprint routes):
+
+- `GET .../sprints?state=planned,active,completed`: lists sprints with live top-level issue/point counts and completed velocity snapshots.
+- `POST .../sprints`: creates a planned sprint when `sprintsEnabled` is true (`409 sprints_disabled` otherwise).
+- `PATCH .../sprints/:sprintKey`: updates `name`, `goal`, `startDate`, `endDate`, or planned order (`beforeSprintKey`/`afterSprintKey`). Completed sprints return `409 sprint_completed`.
+- `POST .../sprints/:sprintKey/start`: transitions `planned` to `active`. Requires both `startDate` and `endDate` (`startDate <= endDate`). At most one active sprint per project (`409 active_sprint_exists`).
+- `POST .../sprints/:sprintKey/complete`: transitions `active` to `completed` atomically, records the completed/rolled-over velocity snapshot, and moves unfinished top-level issues (`status != 'done'`) to either `backlog` (`rolloverTarget: "backlog"`) or a planned sprint in the same project (`rolloverTarget: "sprint"`, `targetSprintKey`).
+- `DELETE .../sprints/:sprintKey`: deletes a planned sprint and moves its issues back to the product backlog.
+
+`GET /api/tasks` and `GET /api/agent/v1/tasks` also accept optional `sprint` (sprint key, `active`, or `none`/`backlog`), `epic` (epic key/issue key, or `none`), `issueType` (comma-separated), and `sort=backlog`. `POST /api/tasks/:taskKey/reorder` accepts `sprintKey` and `rankScope: "backlog"` (with optional `If-Match`) to rank issues independently of section ordering. `POST /api/tasks/bulk` supports `sprint`, `epic`, and `issueType` actions. Filter queries support `type:`, `sprint:`, `epic:`, and `points:` predicates. MCP exposes `sprint_list`, `sprint_create`, `sprint_update`, `sprint_start`, `sprint_complete`, and `sprint_delete` alongside agile fields on `task_list`, `task_create`, `task_update`, `task_reorder`, `task_bulk`, and `project_update`. Before migration 0034 is applied, legacy reads and writes continue normally while explicit sprint/agile writes or filters return `503 agile_migration_required`.
 
 ## Personal reminders and device registrations
 

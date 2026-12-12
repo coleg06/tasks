@@ -48,7 +48,9 @@ export function registerNativeClientRoutes(app: Hono<TaskAppEnv>) {
   for (const path of ['/api/native/v1/*', '/auth/native/*']) {
     app.use(path, async (c, next) => {
       c.header('Cache-Control', 'no-store');
-      c.header('Referrer-Policy', 'no-referrer');
+      // A no-referrer page makes browsers send `Origin: null` on its consent form POST,
+      // which the same-origin check below rejects; same-origin still leaks nothing cross-site.
+      c.header('Referrer-Policy', path.startsWith('/auth/') ? 'same-origin' : 'no-referrer');
       const enabled = (c.env.TASKS_NATIVE_ENABLED ?? '').trim();
       if (tenantProfile.tasks.apiMode !== 'legacy' || enabled === '' || enabled === 'false') {
         return c.json({ error: 'not_found' }, 404);

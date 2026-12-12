@@ -107,6 +107,12 @@ describe('standalone MCP composition', () => {
       'saved_filter_delete',
       'project_list',
       'project_update',
+      'sprint_list',
+      'sprint_create',
+      'sprint_update',
+      'sprint_start',
+      'sprint_complete',
+      'sprint_delete',
     ]);
     expect(JSON.stringify(result)).toContain('Fixture tenant');
     // The injected tenant, not the compiled default profile, names the tools.

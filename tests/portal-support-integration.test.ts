@@ -28,6 +28,13 @@ class FakeStatement {
     return Promise.resolve(this.database.first(this.sql, this.values) as T | null);
   }
 
+  all<T>() {
+    if (this.sql.includes('PRAGMA table_info(tasks)')) {
+      return Promise.resolve({ results: [{ name: 'id' } as T] });
+    }
+    return Promise.resolve({ results: [] as T[] });
+  }
+
   run() {
     return Promise.resolve(this.database.run(this.sql, this.values));
   }
