@@ -35,6 +35,11 @@ export function toggleValue(current: string | undefined, value: string): string 
   return next.length ? next.join(',') : undefined;
 }
 
+// A tag can contain commas and a sprint key can literally be "active" or
+// "none". Keep these values distinct from list delimiters and built-in filters.
+export const tagFilter = (tag: string) => `tag:${encodeURIComponent(tag)}`;
+export const sprintFilter = (key: string) => `sprint:${encodeURIComponent(key)}`;
+
 function matchesDue(task: TaskSummary, filter: string, today: string): boolean {
   if (filter === 'none') return task.dueDate === null;
   if (!task.dueDate) return false;
@@ -45,11 +50,7 @@ function matchesDue(task: TaskSummary, filter: string, today: string): boolean {
   return true;
 }
 
-/**
- * Applied in the browser rather than the query string: the list endpoint
- * already returns every row for the active view (298 tasks against a LIMIT of
- * 500), so filtering here is exact and repaints with no refetch.
- */
+/** Apply filters to every loaded row in the current view. */
 export function filterTasks(
   tasks: TaskSummary[],
   filters: TaskFilterState,
@@ -65,7 +66,11 @@ export function filterTasks(
   return tasks.filter((task) => {
     if (
       filters.label &&
-      !parseList(filters.label).some((id) => task.labels?.some((l) => String(l.id) === id))
+      !parseList(filters.label).some((id) =>
+        id.startsWith('tag:')
+          ? task.tags?.some((tag) => tagFilter(tag) === id)
+          : task.labels?.some((l) => String(l.id) === id),
+      )
     )
       return false;
     if (hideAgentTasks && task.assignee?.email?.toLowerCase() === AGENT_TASK_EMAIL) return false;
@@ -73,11 +78,19 @@ export function filterTasks(
     if (priorities.length && !(task.priority && priorities.includes(task.priority))) return false;
     if (issueTypes.length && !issueTypes.includes(task.issueType ?? 'task')) return false;
     if (filters.sprint) {
-      if (filters.sprint === 'none') {
-        if (task.sprint) return false;
-      } else if (filters.sprint === 'active') {
-        if (task.sprint?.state !== 'active') return false;
-      } else if (task.sprint?.key !== filters.sprint) {
+      const memberships = task.sprints?.length ? task.sprints : task.sprint ? [task.sprint] : [];
+      const selected = filters.sprint;
+      if (selected === 'none') {
+        if (memberships.length) return false;
+      } else if (selected === 'active') {
+        if (!memberships.some((sprint) => sprint.state === 'active')) return false;
+      } else if (
+        !memberships.some(
+          (sprint) =>
+            (tenantProfile.tasks.apiMode === 'portable' ? sprintFilter(sprint.key) : sprint.key) ===
+            selected,
+        )
+      ) {
         return false;
       }
     }

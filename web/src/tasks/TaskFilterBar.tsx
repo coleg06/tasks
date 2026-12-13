@@ -12,7 +12,7 @@ import {
 } from '../api/types';
 import { FilterMenu, type FilterOption } from '../ui/FilterMenu';
 import { PriorityDot, StatusGlyph } from '../ui/fields';
-import { parseList, type TaskFilterState } from './filters';
+import { parseList, type TaskFilterState, tagFilter } from './filters';
 import { IssueTypeIcon } from './IssueBadges';
 
 type FacetId = keyof TaskFilterState;
@@ -55,12 +55,16 @@ export function taskFacets(
   labels: Label[] = [],
   sprints: Sprint[] = [],
   epics: TaskSummary[] = [],
+  tags: readonly string[] = [],
 ): Facet[] {
   const facets: Facet[] = [
     {
       id: 'label',
-      label: 'Label',
-      options: labels.map((l) => ({ value: String(l.id), label: l.name })),
+      label: tenantProfile.tasks.apiMode === 'portable' ? 'Tag' : 'Label',
+      options:
+        tenantProfile.tasks.apiMode === 'portable'
+          ? tags.map((tag) => ({ value: tagFilter(tag), label: tag }))
+          : labels.map((l) => ({ value: String(l.id), label: l.name })),
     },
     { id: 'status', label: 'Status', options: statusOptions },
     { id: 'issueType', label: 'Issue type', options: issueTypeOptions },
@@ -121,6 +125,7 @@ function chipLabel(facet: Facet, value: string | undefined): string {
  */
 export function TaskFilterChips({
   assignees,
+  tags,
   sprints,
   epics,
   filters,
@@ -128,6 +133,7 @@ export function TaskFilterChips({
   onClear,
 }: {
   assignees: Assignee[];
+  tags?: readonly string[] | undefined;
   sprints?: Sprint[] | undefined;
   epics?: TaskSummary[] | undefined;
   filters: TaskFilterState;
@@ -135,7 +141,7 @@ export function TaskFilterChips({
   onClear: () => void;
 }) {
   const labels = useLabels();
-  const active = taskFacets(assignees, labels.data, sprints, epics).filter((facet) =>
+  const active = taskFacets(assignees, labels.data, sprints, epics, tags).filter((facet) =>
     Boolean(filters[facet.id]),
   );
   if (active.length === 0) return null;
@@ -173,20 +179,22 @@ export function TaskFilterChips({
 /** The single header control that adds a filter, with values one level in. */
 export function AddFilterMenu({
   assignees,
+  tags,
   sprints,
   epics,
   filters,
   onChange,
 }: {
   assignees: Assignee[];
+  tags?: readonly string[] | undefined;
   sprints?: Sprint[] | undefined;
   epics?: TaskSummary[] | undefined;
   filters: TaskFilterState;
   onChange: (patch: Partial<TaskFilterState>) => void;
 }) {
   const labels = useLabels();
-  const available = taskFacets(assignees, labels.data, sprints, epics).filter(
-    (facet) => !filters[facet.id],
+  const available = taskFacets(assignees, labels.data, sprints, epics, tags).filter(
+    (facet) => !filters[facet.id] && facet.options.length > 0,
   );
   if (available.length === 0) return null;
 

@@ -6677,6 +6677,11 @@ tr:first-child > .preferences-cell {
   gap: 4px;
   flex-wrap: wrap;
 }
+.portable-sprint-summary {
+  max-width: min(40ch, 75vw);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 .task-view-options button[aria-pressed="true"] {
   background: var(--bg-active);
   color: var(--text);

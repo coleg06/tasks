@@ -27,6 +27,7 @@ import { CommandPalette } from '../tasks/CommandPalette';
 import { Composer } from '../tasks/Composer';
 import { activeFilterCount, filterTasks } from '../tasks/filters';
 import { type TaskGrouping, taskGroups, taskViewGroups } from '../tasks/grouping';
+import { PortableSprintFilter } from '../tasks/PortableSprintFilter';
 import { ProjectTaskSections } from '../tasks/ProjectTaskSections';
 import { ownOverdueTasks } from '../tasks/reschedule';
 import { SprintBacklogView } from '../tasks/SprintBacklogView';
@@ -155,6 +156,13 @@ export function TasksPage() {
   );
 
   const tasks = useTasks(queryFilters, canViewTasks, rescheduling);
+  const visibleTags = useMemo(
+    () =>
+      tenantProfile.tasks.apiMode === 'portable'
+        ? [...new Set((tasks.data ?? []).flatMap((task) => task.tags ?? []))].sort()
+        : undefined,
+    [tasks.data],
+  );
   const projectSprints = useSprints(
     activeProject?.key,
     supportsAgileViews && Boolean(activeProject?.sprintsEnabled),
@@ -344,11 +352,14 @@ export function TasksPage() {
   const hasFilters =
     activeFilterCount(filters) > 0 || Boolean(search.q) || Boolean(search.filter) || hideAgentTasks;
 
-  function clearAllFilters() {
+  function clearAllFilters(tag?: string) {
     setDraftQuery('');
     updateSearch({
       q: undefined,
-      label: undefined,
+      label: tag,
+      ...(tag
+        ? { view: 'all' as const, project: undefined, task: undefined, layout: undefined }
+        : {}),
       filter: undefined,
       status: undefined,
       assignee: undefined,
@@ -480,6 +491,7 @@ export function TasksPage() {
           {canViewTasks ? (
             <>
               <AddFilterMenu
+                tags={visibleTags}
                 assignees={assignees.data ?? []}
                 epics={projectEpics}
                 filters={filters}
@@ -581,8 +593,16 @@ export function TasksPage() {
           </button>
         ) : null}
 
+        {canViewTasks && tenantProfile.tasks.apiMode === 'portable' && (
+          <PortableSprintFilter
+            selected={search.sprint}
+            onChange={(sprint) => updateSearch({ sprint })}
+          />
+        )}
+
         {canViewTasks ? (
           <TaskFilterChips
+            tags={visibleTags}
             assignees={assignees.data ?? []}
             epics={projectEpics}
             filters={filters}
@@ -792,7 +812,7 @@ export function TasksPage() {
             </span>
             <div className="tasks-empty-actions">
               {hasFilters ? (
-                <button className="button-quiet" onClick={clearAllFilters} type="button">
+                <button className="button-quiet" onClick={() => clearAllFilters()} type="button">
                   Clear filters
                 </button>
               ) : null}
@@ -855,6 +875,7 @@ export function TasksPage() {
       />
       {canViewTasks && search.task ? (
         <TaskDetail
+          onTag={clearAllFilters}
           onOpen={(key) => updateSearch({ task: key })}
           onClose={() => updateSearch({ task: undefined })}
           taskKey={search.task}

@@ -4,6 +4,8 @@ import type {
   TaskHistoryEvent as PortableTaskHistoryEvent,
   TaskProject as PortableTaskProject,
   TaskRecord as PortableTaskRecord,
+  TaskDomainCapabilities,
+  TaskPrincipal,
 } from '../../../shared/task-domain';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import {
@@ -291,7 +293,7 @@ const portableTaskProjectReferences = new Map<string, string[]>();
 function portableProject(project?: PortableTaskProject): Project {
   const key = project?.key ?? tenantProfile.defaultProjectKey;
   const reference = project?.reference ?? key;
-  portableProjectReferences.set(key, reference);
+  if (project || !portableProjectReferences.has(key)) portableProjectReferences.set(key, reference);
   return {
     key,
     name: project?.name ?? tenantProfile.defaultProjectName,
@@ -334,6 +336,25 @@ function portableTaskSummary(task: PortableTaskRecord): TaskSummary {
   return {
     key: task.reference.native,
     reference: task.reference.display,
+    ...(task.tags === undefined
+      ? {}
+      : {
+          tags: task.tags.filter(
+            (tag) => !task.projects?.some((project) => project.reference === tag),
+          ),
+        }),
+    ...(task.dependencies === undefined ? {} : { dependencies: task.dependencies }),
+    ...(task.parent === undefined
+      ? {}
+      : {
+          parent: task.parent
+            ? {
+                key: task.parent.native,
+                reference: task.parent.display,
+                title: task.parent.display,
+              }
+            : null,
+        }),
     seq: Number.isSafeInteger(nativeSequence) ? nativeSequence : 0,
     ...(task.issueType === undefined ? {} : { issueType: task.issueType }),
     ...(task.storyPoints === undefined ? {} : { storyPoints: task.storyPoints }),
@@ -399,16 +420,23 @@ function portableComment(view: PortableTaskCommentView): TaskComment {
 function portableTaskDetail(result: PortableTaskReadResult): TaskDetail {
   return {
     ...portableTaskSummary(result.task),
+    ...(result.task.sprints === undefined ? {} : { portableMemberships: result.task.sprints }),
+    aliases: [...(result.task.reference.aliases ?? [])],
     comments: (result.comments ?? []).map(portableComment),
     activity: (result.history ?? []).map((event, index) => ({
-      id: Number.isSafeInteger(Number(event.reference)) ? Number(event.reference) : index + 1,
+      id: event.reference ?? index,
       action: event.action,
-      changes: Object.fromEntries(
-        event.changes.map((change) => [
-          change.field,
-          { before: change.previous, after: change.current },
-        ]),
-      ),
+      // Preserve the existing keyed activity format unless a field changes
+      // more than once in one event. Those transitions must retain order.
+      changes:
+        new Set(event.changes.map((change) => change.field)).size === event.changes.length
+          ? Object.fromEntries(
+              event.changes.map(({ field, previous, current }) => [
+                field,
+                { before: previous, after: current },
+              ]),
+            )
+          : event.changes,
       createdAt: event.occurredAt,
       actor: { name: event.actor?.name ?? 'Unknown', email: event.actor?.email ?? '' },
     })),
@@ -417,21 +445,64 @@ function portableTaskDetail(result: PortableTaskReadResult): TaskDetail {
   };
 }
 
+type PortableCollections = {
+  projects: PortableTaskProject;
+  tasks: PortableTaskRecord;
+  principals: TaskPrincipal;
+};
+
+async function portablePages<K extends keyof PortableCollections>(
+  resource: K,
+  parameters = new URLSearchParams(),
+  signal?: AbortSignal,
+): Promise<PortableCollections[K][]> {
+  const rows: PortableCollections[K][] = [];
+  const seen = new Set<string>();
+  parameters.set('limit', '200');
+  for (;;) {
+    const page = await request<
+      Record<K, PortableCollections[K][]> & { nextCursor?: string | null; total?: number }
+    >(`/api/task-service/v1/${resource}?${parameters}`, signal ? { signal } : {});
+    if (!Array.isArray(page[resource])) {
+      throw new ApiError(502, 'invalid_page', `Could not load ${resource}. Try again.`);
+    }
+    rows.push(...page[resource]);
+    const cursor = page.nextCursor;
+    if (cursor === null || cursor === undefined) {
+      // Adapters may omit invalid task rows while retaining the source count.
+      // Directory totals, when present, cover the returned records.
+      if (resource !== 'tasks' && page.total !== undefined && rows.length < page.total) {
+        throw new ApiError(502, 'invalid_cursor', `Could not load all ${resource}. Try again.`);
+      }
+      return rows;
+    }
+    // The service trims cursors and accepts up to 1024 characters. Never send
+    // a changed token or quietly return an incomplete list on a cursor cycle.
+    if (
+      typeof cursor !== 'string' ||
+      !cursor ||
+      cursor.trim() !== cursor ||
+      cursor.length > 1024 ||
+      seen.has(cursor)
+    ) {
+      throw new ApiError(502, 'invalid_cursor', `Could not load all ${resource}. Try again.`);
+    }
+    seen.add(cursor);
+    parameters.set('cursor', cursor);
+  }
+}
+
 async function portableProjects(): Promise<Project[]> {
-  const payload = await request<{ projects: PortableTaskProject[] }>(
-    '/api/task-service/v1/projects?limit=200',
-  );
-  const projects = payload.projects.map(portableProject);
+  const projects = (await portablePages('projects')).map(portableProject);
   return projects.length ? projects : [portableProject()];
 }
 
 async function portableAssignees(): Promise<Assignee[]> {
-  const payload = await request<{
-    principals: Array<{ reference: string; name: string; email?: string | null }>;
-  }>(
-    `/api/task-service/v1/principals?kind=${tenantProfile.agent.enabled ? 'human,agent' : 'human'}&limit=200`,
+  const principals = await portablePages(
+    'principals',
+    new URLSearchParams({ kind: tenantProfile.agent.enabled ? 'human,agent' : 'human' }),
   );
-  return payload.principals.flatMap((principal) => {
+  return principals.flatMap((principal) => {
     if (!principal.email) return [];
     portablePrincipalReferences.set(principal.email.toLowerCase(), principal.reference);
     return [{ email: principal.email, name: principal.name }];
@@ -472,16 +543,7 @@ async function portableTasks(filters: {
           : tenantProfile.tasks.workflow.filter((status) => !completed.has(status));
   if (statuses.length) parameters.set('status', statuses.join(','));
 
-  const tasks: TaskSummary[] = [];
-  for (let page = 0; page < 10; page += 1) {
-    const payload = await request<{
-      tasks: PortableTaskRecord[];
-      nextCursor?: string | null;
-    }>(`/api/task-service/v1/tasks?${parameters}`);
-    tasks.push(...payload.tasks.map(portableTaskSummary));
-    if (!payload.nextCursor) break;
-    parameters.set('cursor', payload.nextCursor);
-  }
+  const tasks = (await portablePages('tasks', parameters)).map(portableTaskSummary);
   const today = localDate(new Date(), filters.timezone ?? 'UTC');
   if (filters.view === 'today')
     return tasks.filter((task) => task.dueDate && task.dueDate <= today);
@@ -507,7 +569,10 @@ async function portableCreateTask(
   ) {
     throw new Error('This task adapter does not support planning changes.');
   }
-  if (!portableProjectReferences.has(input.projectKey)) await portableProjects();
+  // A projectless parent's display fallback is not a backend project.
+  const projectless =
+    input.parentTaskKey && portableTaskProjectReferences.get(input.parentTaskKey)?.length === 0;
+  if (!projectless && !portableProjectReferences.has(input.projectKey)) await portableProjects();
   if (input.assigneeEmail && !portablePrincipalReferences.has(input.assigneeEmail.toLowerCase())) {
     await portableAssignees();
   }
@@ -532,7 +597,10 @@ async function portableCreateTask(
             ? portablePrincipalReferences.get(input.assigneeEmail.toLowerCase())
             : undefined,
       dueDate: input.dueDate ?? null,
-      projects: [portableProjectReferences.get(input.projectKey) ?? input.projectKey],
+      ...(input.parentTaskKey === undefined ? {} : { parent: input.parentTaskKey }),
+      projects: projectless
+        ? []
+        : [portableProjectReferences.get(input.projectKey) ?? input.projectKey],
       ...(tenantProfile.tasks.effort.length ? { effort: input.effort ?? null } : {}),
       ...(tenantProfile.tasks.taskTypes ? { taskTypes: input.taskTypes ?? [] } : {}),
     }),
@@ -614,6 +682,24 @@ async function portableCreateComment(taskKey: string, body: string) {
 const usesPortableTasks = tenantProfile.tasks.apiMode === 'portable';
 
 export const api = {
+  portableCapabilities: () =>
+    request<{
+      capabilities: TaskDomainCapabilities;
+      mutations: { create: boolean; update: boolean; comment: boolean };
+    }>('/api/task-service/v1/capabilities'),
+
+  portableSubtasks: async (parent: string, signal?: AbortSignal) => {
+    // The portable filter reserves "none" to select top-level tasks.
+    if (parent === 'none' || !parent || parent.trim() !== parent) {
+      throw new ApiError(400, 'invalid_parent', 'Cannot list sub-tasks for this reference.');
+    }
+    const records = await portablePages('tasks', new URLSearchParams({ parent }), signal);
+    if (records.some((record) => record.parent?.native !== parent)) {
+      throw new ApiError(502, 'invalid_parent', 'The service returned unrelated tasks.');
+    }
+    return records.map(portableTaskSummary);
+  },
+
   sections: (project: string) =>
     request<{ sections: import('./types').ProjectSection[] }>(
       `/api/projects/${encodeURIComponent(project)}/sections`,

@@ -1,8 +1,10 @@
 import * as Dialog from '@radix-ui/react-dialog';
+import { useQuery } from '@tanstack/react-query';
 import { Archive, Check, History, Link2, MessageSquare, Trash2, X } from 'lucide-react';
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { formatRecurrenceSummary, recurrenceSchema } from '../../../shared/recurrence';
 import { tenantProfile } from '../../../shared/tenant-profile';
+import { api } from '../api/client';
 import {
   useArchiveTask,
   useAssignees,
@@ -32,11 +34,15 @@ import { PropertyMenu } from '../ui/PropertyMenu';
 import { InlineText } from './InlineText';
 import { IssueKeyChip, IssueTypeIcon, StoryPointsBadge } from './IssueBadges';
 import { LabelPicker } from './LabelPicker';
+import { PortableHandoff } from './PortableHandoff';
+import { PortableSprints } from './PortableSprints';
+import { PortableTaskRelations } from './PortableTaskRelations';
 import { Subtasks } from './Subtasks';
 import { TaskAttachments } from './TaskAttachments';
 import { TaskPlanningEditor } from './TaskPlanningEditor';
 import { TaskReminders } from './TaskReminders';
 
+const portable = tenantProfile.tasks.apiMode === 'portable';
 const statusOptions = statusOrder.map((status) => ({
   value: status,
   label: statusLabels[status],
@@ -63,6 +69,15 @@ function timestamp(value: string) {
 }
 
 const activityFieldLabels: Record<string, string> = {
+  assignee: 'Assignee',
+  assigned_to: 'Assignee',
+  due_date: 'Scheduled date',
+  projects: 'Projects',
+  parent: 'Parent',
+  parent_task_id: 'Parent',
+  dependencies: 'Dependencies',
+  tags: 'Tags',
+  sprints: 'Sprints',
   assigneeEmail: 'Assignee',
   description: 'Description',
   dueDate: 'Scheduled date',
@@ -86,21 +101,22 @@ const activityFieldLabels: Record<string, string> = {
 };
 
 function activityValue(field: string, value: unknown) {
+  if (value === undefined) return '—';
   if (value === null || value === '') {
     if (field === 'assigneeEmail') return 'Unassigned';
     if (field === 'dueDate') return 'No due date';
     return 'None';
   }
-  if (field === 'status' && typeof value === 'string' && value in statusLabels) {
+  if (field === 'status' && typeof value === 'string' && Object.hasOwn(statusLabels, value)) {
     return statusLabels[value as TaskStatus];
   }
-  if (field === 'priority' && typeof value === 'string' && value in priorityLabels) {
+  if (field === 'priority' && typeof value === 'string' && Object.hasOwn(priorityLabels, value)) {
     return priorityLabels[value as TaskPriority];
   }
-  if (field === 'effort' && typeof value === 'string' && value in effortLabels) {
+  if (field === 'effort' && typeof value === 'string' && Object.hasOwn(effortLabels, value)) {
     return effortLabels[value as TaskEffort];
   }
-  if (field === 'issueType' && typeof value === 'string' && value in issueTypeLabels) {
+  if (field === 'issueType' && typeof value === 'string' && Object.hasOwn(issueTypeLabels, value)) {
     return issueTypeLabels[value as IssueType];
   }
   if (field === 'storyPoints' && typeof value === 'number') {
@@ -114,19 +130,38 @@ function activityValue(field: string, value: unknown) {
     const occurrence = value as { completedOn?: string; nextDueDate?: string | null };
     return `Completed ${occurrence.completedOn}; ${occurrence.nextDueDate ? `next due ${occurrence.nextDueDate}` : 'series ended'}`;
   }
-  if (Array.isArray(value)) return value.length ? value.join(', ') : 'None';
-  const display = String(value);
-  return display.length > 100 ? `${display.slice(0, 97)}…` : display;
+  if (Array.isArray(value) && value.every((item) => typeof item !== 'object'))
+    return value.length ? value.join(', ') : 'None';
+  const display = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  if (display.length <= 100) return display;
+  const summary = `${display.slice(0, 97)}…`;
+  return portable ? (
+    <details className="wrap-anywhere">
+      <summary>{summary}</summary>
+      {display}
+    </details>
+  ) : (
+    summary
+  );
 }
 
 function activityChanges(event: TaskActivity) {
-  if (!['updated', 'recurrence_completed'].includes(event.action)) return [];
+  if (Array.isArray(event.changes)) {
+    return event.changes.map(({ field, previous, current }, index) => ({
+      key: `${field}:${index}`,
+      field: Object.hasOwn(activityFieldLabels, field) ? activityFieldLabels[field] : field,
+      before: activityValue(field, previous),
+      after: activityValue(field, current),
+    }));
+  }
+  if (!portable && !['updated', 'recurrence_completed'].includes(event.action)) return [];
   return Object.entries(event.changes).flatMap(([field, rawChange]) => {
     if (!rawChange || typeof rawChange !== 'object') return [];
     const change = rawChange as { before?: unknown; after?: unknown };
     return [
       {
-        field: activityFieldLabels[field] ?? field,
+        key: field,
+        field: Object.hasOwn(activityFieldLabels, field) ? activityFieldLabels[field] : field,
         before: activityValue(field, change.before),
         after: activityValue(field, change.after),
       },
@@ -145,17 +180,27 @@ function activityAction(action: string) {
   return 'updated this task';
 }
 
-export function TaskDetail({
-  onClose,
-  taskKey,
-  onOpen,
-}: {
+type TaskDetailProps = {
   onClose: () => void;
   taskKey: string;
   onOpen?: (key: string) => void;
-}) {
+  onTag?: (filter: string) => void;
+};
+
+export function TaskDetail(props: TaskDetailProps) {
+  // A linked task may already be cached. Never carry a draft into another task.
+  return <TaskDetailSheet key={props.taskKey} {...props} />;
+}
+
+function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
   const bootstrap = useBootstrap();
   const task = useTask(taskKey);
+  const capabilities = useQuery({
+    queryKey: ['portable-capabilities'],
+    queryFn: api.portableCapabilities,
+    enabled: portable,
+    staleTime: 5 * 60 * 1000,
+  });
   const projects = useProjects(true);
   const patch = usePatchTask();
   const archive = useArchiveTask();
@@ -188,8 +233,13 @@ export function TaskDetail({
     [],
   );
 
-  const canEdit = detail?.canEdit ?? false;
   const permissions = bootstrap.data?.permissions ?? [];
+  const canManage = permissions.includes('tasks.manage');
+  const canEdit = Boolean(
+    detail?.canEdit &&
+      (!portable ||
+        (canManage && capabilities.isSuccess && capabilities.data.mutations?.update === true)),
+  );
   const editableProjects = (projects.data ?? []).filter(
     (project) =>
       permissions.includes('tasks.manage') || ['owner', 'admin', 'editor'].includes(project.role),
@@ -199,7 +249,19 @@ export function TaskDetail({
     next: Parameters<typeof patch.mutate>[0]['patch'],
     optimistic?: Parameters<typeof patch.mutate>[0]['optimistic'],
   ) {
-    patch.mutate({ key: taskKey, patch: next, ...(optimistic ? { optimistic } : {}) });
+    patch.mutate({
+      key: taskKey,
+      patch: next,
+      ...(optimistic ? { optimistic } : {}),
+      ...(portable && detail
+        ? {
+            expected: {
+              version: detail.version,
+              ...(detail.revision ? { revision: detail.revision } : {}),
+            },
+          }
+        : {}),
+    });
   }
 
   function postComment() {
@@ -275,7 +337,7 @@ export function TaskDetail({
             >
               <Link2 aria-hidden="true" />
             </button>
-            {canEdit ? (
+            {canEdit && !portable ? (
               <button
                 className="icon-button"
                 type="button"
@@ -291,7 +353,7 @@ export function TaskDetail({
               </button>
             ) : null}
             {archive.isError ? <span role="alert">Could not archive. Try again.</span> : null}
-            {canEdit ? (
+            {canEdit && statusOrder.includes('done') ? (
               <button
                 className="button-primary"
                 disabled={patch.isPending || detail?.status === 'done'}
@@ -318,7 +380,14 @@ export function TaskDetail({
           </div>
 
           {!detail ? (
-            <div className="detail-loading">Loading…</div>
+            <div className="detail-loading">
+              <Dialog.Title>{task.isError ? 'Task unavailable' : 'Loading…'}</Dialog.Title>
+              {task.isError ? (
+                <p role="alert">
+                  This task could not be opened. It may be unavailable or you may not have access.
+                </p>
+              ) : null}
+            </div>
           ) : (
             <div className="detail-body">
               <Dialog.Title asChild>
@@ -396,7 +465,9 @@ export function TaskDetail({
                   <dd>
                     <DuePicker
                       recurrence={detail.recurrence ?? null}
-                      onRecurrenceChange={(recurrence) => apply({ recurrence })}
+                      {...(portable
+                        ? {}
+                        : { onRecurrenceChange: (recurrence) => apply({ recurrence }) })}
                       disabled={!canEdit}
                       onSelect={(dueDate) => apply({ dueDate })}
                       value={detail.dueDate}
@@ -468,17 +539,21 @@ export function TaskDetail({
                   </dd>
                 </div>
 
-                <div>
-                  <dt>Labels</dt>
-                  <dd>
-                    <LabelPicker
-                      workspaceKey={detail.project.workspace.key}
-                      disabled={!canEdit}
-                      value={(detail.labels ?? []).map((l) => l.id)}
-                      onChange={(labelIds) => apply({ labelIds })}
-                    />
-                  </dd>
-                </div>
+                {portable ? (
+                  <PortableTaskRelations task={detail} onOpen={onOpen} onTag={onTag} />
+                ) : (
+                  <div>
+                    <dt>Labels</dt>
+                    <dd>
+                      <LabelPicker
+                        workspaceKey={detail.project.workspace.key}
+                        disabled={!canEdit}
+                        value={(detail.labels ?? []).map((l) => l.id)}
+                        onChange={(labelIds) => apply({ labelIds })}
+                      />
+                    </dd>
+                  </div>
+                )}
                 {isLegacyAgile ? (
                   <>
                     <div>
@@ -615,7 +690,7 @@ export function TaskDetail({
                 ) : null}
               </dl>
 
-              <TaskReminders taskKey={taskKey} dueDate={detail.dueDate} />
+              {!portable ? <TaskReminders taskKey={taskKey} dueDate={detail.dueDate} /> : null}
               <section className="detail-section">
                 <h2>Description</h2>
                 {canEdit ? (
@@ -652,7 +727,7 @@ export function TaskDetail({
                 )}
               </section>
 
-              {detail.issueType === 'epic' ? (
+              {isLegacyAgile && detail.issueType === 'epic' ? (
                 <section className="detail-section epic-issues-section">
                   <h2>
                     Issues in this epic
@@ -734,12 +809,39 @@ export function TaskDetail({
                 </section>
               ) : null}
 
-              <Subtasks task={detail} onOpen={onOpen ?? (() => {})} />
-              <TaskAttachments
-                taskKey={taskKey}
-                attachments={detail.attachments}
-                canEdit={detail.canEdit}
-              />
+              {portable && (
+                <PortableHandoff
+                  taskKey={taskKey}
+                  canEdit={canEdit}
+                  canComment={
+                    detail.canComment &&
+                    permissions.includes('tasks.comment') &&
+                    capabilities.isSuccess &&
+                    capabilities.data.mutations?.comment === true
+                  }
+                />
+              )}
+              {portable && capabilities.data?.capabilities?.sprints === true && (
+                <PortableSprints taskKey={taskKey} canEdit={canEdit} />
+              )}
+              {portable && capabilities.isError ? (
+                <p role="alert">
+                  Could not load task capabilities. Sub-tasks and editing are unavailable.
+                </p>
+              ) : !portable || capabilities.data?.capabilities?.parentTasks === true ? (
+                <Subtasks
+                  task={detail}
+                  onOpen={onOpen ?? (() => {})}
+                  allowPortableCreate={canManage && capabilities.data?.mutations?.create === true}
+                />
+              ) : null}
+              {!portable ? (
+                <TaskAttachments
+                  taskKey={taskKey}
+                  attachments={detail.attachments}
+                  canEdit={detail.canEdit}
+                />
+              ) : null}
 
               {detail.content?.plainText || detail.content?.plain_text ? (
                 <section className="detail-section">
@@ -761,7 +863,7 @@ export function TaskDetail({
                     <header>
                       <strong>{comment.author.name}</strong>
                       <time dateTime={comment.createdAt}>{timestamp(comment.createdAt)}</time>
-                      {comment.canDelete || permissions.includes('tasks.manage') ? (
+                      {!portable && (comment.canDelete || canManage) ? (
                         <button
                           aria-label="Delete comment"
                           className="icon-button"
@@ -780,7 +882,11 @@ export function TaskDetail({
                   <p className="detail-empty">No comments yet.</p>
                 ) : null}
 
-                {permissions.includes('tasks.comment') ? (
+                {permissions.includes('tasks.comment') &&
+                (!portable ||
+                  (detail.canComment &&
+                    capabilities.isSuccess &&
+                    capabilities.data.mutations?.comment === true)) ? (
                   <form
                     className="comment-form"
                     onKeyDown={onCommentKeyDown}
@@ -814,7 +920,7 @@ export function TaskDetail({
                 {detail.activity.map((event) => {
                   const changes = activityChanges(event);
                   return (
-                    <article className="task-activity" key={event.id}>
+                    <article className="task-activity" key={`${typeof event.id}:${event.id}`}>
                       <Avatar email={event.actor.email} name={event.actor.name} />
                       <div>
                         <p>
@@ -824,11 +930,11 @@ export function TaskDetail({
                         {changes.length ? (
                           <ul>
                             {changes.map((change) => (
-                              <li key={change.field}>
+                              <li key={change.key}>
                                 <strong>{change.field}</strong>
-                                <span>{change.before}</span>
+                                <div className="wrap-anywhere">{change.before}</div>
                                 <span aria-hidden="true">→</span>
-                                <span>{change.after}</span>
+                                <div className="wrap-anywhere">{change.after}</div>
                               </li>
                             ))}
                           </ul>

@@ -157,7 +157,7 @@ on the application's own shapes. In this source tree the default composition ser
 
 `GET /capabilities` reports `mutations: {create: false, update: false, comment: false}`, and the write
 routes answer 405 `mutation_unsupported`, because the default composition provides no portable write
-backend. `GET /principals` and `GET /projects` answer 405 `directory_unsupported`. A deployment that
+backend. `GET /principals`, `GET /projects` and `GET /sprints` answer 405 `directory_unsupported`. A deployment that
 replaces `src/runtime/tenant-adapters.ts` can supply those backends. Revisions, references and
 cursors are opaque: return them unchanged. Additive response fields are allowed within `v1`.
 

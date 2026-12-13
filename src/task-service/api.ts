@@ -9,6 +9,7 @@ import {
   type TaskPriority,
   type TaskWorkflowState,
 } from '../../shared/task-domain';
+import { MAX_SPRINT_MEMBERSHIPS, SPRINT_MEMBERSHIP_ROLES } from '../../shared/task-sprints';
 import { tenantProfile } from '../../shared/tenant-profile';
 import type { TaskAppEnv } from '../app-env';
 import type {
@@ -65,7 +66,7 @@ const dependencyMutationSchema = z.strictObject({
 });
 const sprintMutationSchema = z.strictObject({
   reference: z.string().trim().min(1).max(512),
-  role: z.enum(['committed', 'carryover', 'stretch']).optional(),
+  role: z.enum(SPRINT_MEMBERSHIP_ROLES).optional(),
 });
 const taskCreateSchema = z.strictObject({
   title: z.string().trim().min(1).max(240),
@@ -79,7 +80,7 @@ const taskCreateSchema = z.strictObject({
   tags: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
   parent: z.string().trim().min(1).max(512).nullable().optional(),
   dependencies: z.array(dependencyMutationSchema).max(32).optional(),
-  sprints: z.array(sprintMutationSchema).max(32).optional(),
+  sprints: z.array(sprintMutationSchema).max(MAX_SPRINT_MEMBERSHIPS).optional(),
   projects: z.array(z.string().trim().min(1).max(512)).max(32).optional(),
   metadata: jsonObjectSchema.optional(),
 });
@@ -469,6 +470,29 @@ export function createTaskServiceApi(
       projects: page.values,
       ...(page.total === undefined ? {} : { total: page.total }),
       ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+    });
+  });
+
+  api.get('/sprints', async (context) => {
+    const access = await accessContext(context, dependencies);
+    if (!access) return context.json({ error: 'unauthorized' }, 401);
+    const directory = dependencies.createTaskDirectoryBackend?.(context.env);
+    if (!directory?.listTaskSprints) {
+      return context.json({ error: 'directory_unsupported' }, 405);
+    }
+    let query: TaskDirectoryQuery;
+    try {
+      query = directoryQuery(context);
+    } catch (error) {
+      if (error instanceof InvalidQueryError) return context.json({ error: 'invalid_query' }, 400);
+      throw error;
+    }
+    const page = await directory.listTaskSprints(query, access);
+    return context.json({
+      apiVersion: API_VERSION,
+      sprints: page.values,
+      ...(page.total === undefined ? {} : { total: page.total }),
+      nextCursor: page.nextCursor ?? null,
     });
   });
 

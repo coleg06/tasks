@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { tenantProfile } from '../../shared/tenant-profile';
 import type { TaskStatus, TaskSummary } from '../../web/src/api/types';
-import { activeFilterCount, filterTasks, toggleValue } from '../../web/src/tasks/filters';
+import {
+  activeFilterCount,
+  filterTasks,
+  sprintFilter,
+  tagFilter,
+  toggleValue,
+} from '../../web/src/tasks/filters';
 
 function isoDate(offsetDays: number) {
   const date = new Date();
@@ -129,5 +135,33 @@ describe('filter helpers', () => {
   it('counts each selected value, with due as one', () => {
     expect(activeFilterCount({})).toBe(0);
     expect(activeFilterCount({ status: 'done,blocked', due: 'today' })).toBe(3);
+  });
+});
+
+describe('Portable task filter values', () => {
+  it('distinguishes tags with punctuation from labels and multiple selections', () => {
+    const rows = [task({ key: 'a', tags: ['1', 'phase,2'] }), task({ key: 'b', tags: ['phase'] })];
+    expect(filterTasks(rows, { label: tagFilter('phase,2') }, undefined)).toEqual([rows[0]]);
+    expect(filterTasks(rows, { label: '1' }, undefined)).toHaveLength(0);
+    expect(
+      filterTasks(rows, { label: [tagFilter('phase'), tagFilter('1')].join(',') }, undefined),
+    ).toEqual(rows);
+  });
+
+  it('matches secondary sprint memberships and keeps reserved keys distinct', () => {
+    const first = {
+      key: 'old',
+      name: 'Older',
+      state: 'completed' as const,
+      startDate: null,
+      endDate: null,
+    };
+    const second = { ...first, key: 'current', state: 'active' as const };
+    const rows = [task({ key: 'a', sprint: first, sprints: [first, second] }), task({ key: 'b' })];
+    const key = tenantProfile.tasks.apiMode === 'portable' ? sprintFilter('current') : 'current';
+    expect(filterTasks(rows, { sprint: key }, undefined)).toEqual([rows[0]]);
+    expect(filterTasks(rows, { sprint: 'active' }, undefined)).toEqual([rows[0]]);
+    expect(filterTasks(rows, { sprint: 'none' }, undefined)).toEqual([rows[1]]);
+    expect(sprintFilter('none')).not.toBe('none');
   });
 });

@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { tenantProfile } from '../../../shared/tenant-profile';
 import { request } from './client';
 export type Label = {
   id: number;
@@ -29,12 +30,14 @@ export async function customizationRequest<T>(
 export function useLabels() {
   return useQuery({
     queryKey: ['labels'],
+    enabled: tenantProfile.tasks.apiMode === 'legacy',
     queryFn: () => customizationRequest<{ labels: Label[] }>('labels').then((r) => r.labels),
   });
 }
 export function useSavedFilters() {
   return useQuery({
     queryKey: ['saved-filters'],
+    enabled: tenantProfile.tasks.apiMode === 'legacy',
     queryFn: () =>
       customizationRequest<{ filters: SavedFilter[] }>('saved-filters').then((r) => r.filters),
   });

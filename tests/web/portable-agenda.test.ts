@@ -6,7 +6,11 @@ vi.mock('../../shared/tenant-profile', async (importOriginal) => {
     ...original,
     tenantProfile: {
       ...original.tenantProfile,
-      tasks: { ...original.tenantProfile.tasks, apiMode: 'portable' },
+      tasks: {
+        ...original.tenantProfile.tasks,
+        apiMode: 'portable',
+        workflow: ['backlog', 'open', 'done'],
+      },
     },
   };
 });

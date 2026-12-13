@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.15.1
+
+- Carry forward the portable task workflows from 1.15.0 after its source release was interrupted.
+- Give the multi-request D1 search test the same timeout as related integration scenarios.
+
+## 1.15.0
+
+- Follow all portable task and directory pages and show tags, task relationships and field history.
+- Add an optional sprint directory, sprint filters and permission-aware membership editing for portable tasks.
+- Support creating child tasks and posting a resolution before returning assigned work to a configured agent.
+
 ## 1.14.2
 
 - Fix native app sign-in rejecting the "Connect app" consent with `csrf_rejected`: the consent page now uses `Referrer-Policy: same-origin`, so browsers send its real `Origin` instead of `null` on the form POST. Native API responses keep `no-referrer`.

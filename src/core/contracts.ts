@@ -22,6 +22,9 @@ import type {
   TaskSprintMembership,
   TaskWorkflowState,
 } from '../../shared/task-domain';
+import type { TaskSprint } from '../../shared/task-sprints';
+
+export type { TaskSprint };
 
 export type ResolvedIdentity = {
   /** Effective principal used for authorization. */
@@ -143,6 +146,10 @@ export interface TaskDirectoryBackend {
     query: TaskDirectoryQuery,
     context: TaskAccessContext,
   ): Promise<TaskDirectoryPage<TaskProject>>;
+  listTaskSprints?(
+    query: TaskDirectoryQuery,
+    context: TaskAccessContext,
+  ): Promise<TaskDirectoryPage<TaskSprint>>;
 }
 
 export type TaskGetOptions = {

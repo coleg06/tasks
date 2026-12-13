@@ -27,6 +27,9 @@ import type { RuntimeFeatures } from '../../../shared/runtime-features';
 import type {
   TaskEffort as PortableTaskEffort,
   TaskPriority as PortableTaskPriority,
+  TaskDependency,
+  TaskFieldChange,
+  TaskSprintMembership,
   TaskWorkflowState,
 } from '../../../shared/task-domain';
 import { tenantProfile } from '../../../shared/tenant-profile';
@@ -172,9 +175,9 @@ export type TaskComment = {
 };
 
 export type TaskActivity = {
-  id: number;
+  id: number | string;
   action: string;
-  changes: Record<string, unknown>;
+  changes: Record<string, unknown> | readonly TaskFieldChange[];
   createdAt: string;
   actor: { name: string; email: string };
 };
@@ -189,6 +192,8 @@ export type TaskAttachment = {
   createdAt?: string;
 };
 export type TaskSummary = {
+  tags?: readonly string[];
+  dependencies?: readonly TaskDependency[];
   parent?: { key: string; reference: string; title: string } | null;
   section?: { key: string; name: string } | null;
   subtaskCount?: number;
@@ -236,6 +241,7 @@ export type TaskSummary = {
 };
 
 export type TaskDetail = TaskSummary & {
+  portableMemberships?: readonly TaskSprintMembership[];
   subtasks?: TaskSummary[];
   epicIssues?: TaskSummary[];
   epicProgress?: EpicProgress;

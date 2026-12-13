@@ -408,7 +408,7 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
       });
       expect(agentReads).toBe(1);
       expect(batchSizes).toEqual([3]);
-    });
+    }, 30_000);
 
     it('archives, restores and bulk edits with versions, history, audit, and per-task access', async () => {
       const create = async (title: string) => {

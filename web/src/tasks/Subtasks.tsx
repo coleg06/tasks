@@ -1,29 +1,60 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRef, useState } from 'react';
+import { tenantProfile } from '../../../shared/tenant-profile';
 import { api } from '../api/client';
 import { usePatchTask } from '../api/queries';
-import type { TaskDetail } from '../api/types';
+import { statusLabels, type TaskDetail } from '../api/types';
 
-export function Subtasks({ task, onOpen }: { task: TaskDetail; onOpen: (key: string) => void }) {
+const portable = tenantProfile.tasks.apiMode === 'portable';
+
+export function Subtasks({
+  task,
+  onOpen,
+  allowPortableCreate = false,
+}: {
+  task: TaskDetail;
+  onOpen: (key: string) => void;
+  allowPortableCreate?: boolean;
+}) {
   const [title, setTitle] = useState('');
+  const mutationKey = useRef<string | null>(null);
   const client = useQueryClient();
   const patch = usePatchTask();
+  const children = useQuery({
+    queryKey: ['tasks', 'parent', task.key],
+    queryFn: ({ signal }) => api.portableSubtasks(task.key, signal),
+    enabled: portable,
+    retry: false,
+  });
+  const subtasks = portable ? children.data : task.subtasks;
+  const total = portable ? subtasks?.length : task.subtaskCount;
+  const completed = portable
+    ? subtasks?.filter((child) => child.status === 'done').length
+    : task.completedSubtaskCount;
+  const canCreate = task.canEdit && (!portable || allowPortableCreate);
   const create = useMutation({
-    mutationFn: () =>
-      api.createTask({
+    mutationFn: () => {
+      if (portable) mutationKey.current ??= crypto.randomUUID();
+      return api.createTask({
         title: title.trim(),
         projectKey: task.project.key,
         parentTaskKey: task.key,
-        sectionKey: task.section?.key ?? null,
-        status: 'not_started',
+        ...(mutationKey.current
+          ? { mutationKey: mutationKey.current }
+          : {
+              sectionKey: task.section?.key ?? null,
+              status: 'not_started' as const,
+            }),
         description: '',
         priority: null,
         effort: null,
         assigneeEmail: null,
         dueDate: null,
         taskTypes: [],
-      }),
+      });
+    },
     onSuccess: () => {
+      mutationKey.current = null;
       setTitle('');
       void client.invalidateQueries({ queryKey: ['task'] });
       void client.invalidateQueries({ queryKey: ['tasks'] });
@@ -33,50 +64,69 @@ export function Subtasks({ task, onOpen }: { task: TaskDetail; onOpen: (key: str
     <section className="detail-section">
       <h2>
         Sub-tasks{' '}
-        <span>
-          {task.completedSubtaskCount ?? 0}/{task.subtaskCount ?? 0}
-        </span>
+        {!portable || subtasks ? (
+          <span>
+            {completed ?? 0}/{total ?? 0}
+          </span>
+        ) : null}
       </h2>
-      <progress
-        aria-label="Sub-task completion"
-        value={task.completedSubtaskCount ?? 0}
-        max={task.subtaskCount || 1}
-      />
-      {task.subtasks?.map((child) => (
+      {portable && children.isError ? (
+        <p role="alert">
+          Could not load sub-tasks.{' '}
+          <button type="button" onClick={() => void children.refetch()}>
+            Retry
+          </button>
+        </p>
+      ) : portable && children.isPending ? (
+        <p>Loading sub-tasks…</p>
+      ) : (
+        <progress aria-label="Sub-task completion" value={completed ?? 0} max={total || 1} />
+      )}
+      {subtasks?.map((child) => (
         <div className="subtask-line" key={child.key}>
-          <input
-            type="checkbox"
-            aria-label={`Complete ${child.title}`}
-            checked={child.status === 'done'}
-            disabled={!task.canEdit || patch.isPending}
-            onChange={(e) =>
-              patch.mutate(
-                { key: child.key, patch: { status: e.target.checked ? 'done' : 'not_started' } },
-                {
-                  onSuccess: () => {
-                    void client.invalidateQueries({ queryKey: ['task'] });
+          {/* Portable list rows have no per-child edit decision. Open the child to edit it. */}
+          {portable ? (
+            <span>{statusLabels[child.status]}</span>
+          ) : (
+            <input
+              type="checkbox"
+              aria-label={`Complete ${child.title}`}
+              checked={child.status === 'done'}
+              disabled={!task.canEdit || patch.isPending}
+              onChange={(e) =>
+                patch.mutate(
+                  { key: child.key, patch: { status: e.target.checked ? 'done' : 'not_started' } },
+                  {
+                    onSuccess: () => {
+                      void client.invalidateQueries({ queryKey: ['task'] });
+                    },
                   },
-                },
-              )
-            }
-          />
+                )
+              }
+            />
+          )}
           <button type="button" onClick={() => onOpen(child.key)}>
+            {portable ? `${child.reference} · ` : ''}
             {child.title}
           </button>
         </div>
       ))}
-      {task.canEdit ? (
+      {canCreate ? (
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (title.trim()) create.mutate();
+            if (title.trim() && !create.isPending) create.mutate();
           }}
         >
           <input
             aria-label="New sub-task title"
             placeholder="+ Add sub-task"
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            disabled={create.isPending}
+            onChange={(e) => {
+              mutationKey.current = null;
+              setTitle(e.target.value);
+            }}
             maxLength={240}
           />
           <button disabled={!title.trim() || create.isPending} type="submit">

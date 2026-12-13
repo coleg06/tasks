@@ -46,6 +46,7 @@ export type TenantProfile = {
     logoutMethod: 'get' | 'post';
   };
   agent: {
+    handoff?: { ownerTags: readonly string[]; resolutionPrefix: string };
     enabled: boolean;
     name: string;
     email: string;
