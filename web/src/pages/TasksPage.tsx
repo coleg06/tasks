@@ -37,6 +37,7 @@ import { TaskCalendar } from '../tasks/TaskCalendar';
 import { TaskCreateSheet } from '../tasks/TaskCreateSheet';
 import { TaskDetail } from '../tasks/TaskDetail';
 import { AddFilterMenu, TaskFilterChips } from '../tasks/TaskFilterBar';
+import { TaskListCapNotice, taskListMayBeCapped } from '../tasks/TaskListCapNotice';
 import { TaskRow } from '../tasks/TaskRow';
 import { TaskSortMenu } from '../tasks/TaskSortMenu';
 import { useTaskCalendar } from '../tasks/useTaskCalendar';
@@ -662,29 +663,13 @@ export function TasksPage() {
           </fieldset>
         ) : null}
         {rescheduleResult ? <p role="status">{rescheduleResult}</p> : null}
-        {(tasks.data?.length ?? 0) >= 500 ? (
-          <p role="status">
-            Showing the first 500 tasks. Narrow the query to include omitted tasks.
-            <select
-              aria-label="Narrow capped list by project"
-              value={search.project ?? ''}
-              onChange={(event) => updateSearch({ project: event.target.value || undefined })}
-            >
-              <option value="">All projects</option>
-              {(projects.data ?? []).map((project) => (
-                <option key={project.key} value={project.key}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="button-quiet"
-              onClick={() => document.getElementById('task-search')?.focus()}
-            >
-              Narrow by search
-            </button>
-          </p>
+        {taskListMayBeCapped(tasks.data?.length ?? 0) ? (
+          <TaskListCapNotice
+            projects={projects.data ?? []}
+            project={search.project}
+            onProjectChange={(project) => updateSearch({ project })}
+            onSearch={() => document.getElementById('task-search')?.focus()}
+          />
         ) : null}
         {effectiveView === 'inbox' ? (
           <p>Capture privately here. Open a task and change its Project to triage it.</p>

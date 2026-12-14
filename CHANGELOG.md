@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.15.2
+
+- Show the task list cap notice only for the legacy task route, whose list stops at 500 rows. Portable lists load every page and no longer claim tasks were omitted.
+- Restyle the cap notice as a compact status row with project and search narrowing.
+
 ## 1.15.1
 
 - Carry forward the portable task workflows from 1.15.0 after its source release was interrupted.
