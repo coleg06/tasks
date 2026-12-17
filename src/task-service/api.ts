@@ -350,20 +350,21 @@ export function createTaskServiceApi(
     const access = await accessContext(context, dependencies);
     if (!access) return context.json({ error: 'unauthorized' }, 401);
     const backend = dependencies.createTaskReadBackend(context.env);
-    const hasWriteBackend = dependencies.createTaskBackend !== undefined;
+    const writer = dependencies.createTaskBackend?.(context.env);
+    const projectWrites = Boolean(writer?.resolveProjectTaskReference);
     return context.json({
       apiVersion: API_VERSION,
       capabilities: backend.capabilities,
       mutations: {
-        create: hasWriteBackend && backend.capabilities.durableIdempotency,
+        create: Boolean(writer?.capabilities.durableIdempotency),
         update:
-          hasWriteBackend &&
-          backend.capabilities.durableIdempotency &&
-          backend.capabilities.optimisticConcurrency,
+          projectWrites &&
+          Boolean(writer?.capabilities.durableIdempotency) &&
+          Boolean(writer?.capabilities.optimisticConcurrency),
         comment:
-          hasWriteBackend &&
-          backend.capabilities.durableIdempotency &&
-          backend.capabilities.comments,
+          projectWrites &&
+          Boolean(writer?.capabilities.durableIdempotency) &&
+          Boolean(writer?.capabilities.comments),
       },
     });
   });
@@ -568,8 +569,12 @@ export function createTaskServiceApi(
       return context.json({ error: 'unsupported_feature', feature: unsupportedFeature }, 400);
     }
     const access = { identity } satisfies TaskAccessContext;
-    const resolution = await backend.resolveTaskReference(context.req.param('reference'), access);
-    if (resolution.outcome === 'not-found') return context.json({ error: 'not_found' }, 404);
+    const resolution = await backend.resolveProjectTaskReference?.(
+      context.req.param('reference'),
+      access,
+    );
+    if (!resolution || resolution.outcome === 'not-found')
+      return context.json({ error: 'not_found' }, 404);
     const outcome = await backend.updateTask(
       resolution.reference.native,
       patchInput(parsed.data),
@@ -612,8 +617,12 @@ export function createTaskServiceApi(
       return context.json({ error: 'mutation_unsupported' }, 405);
     }
     const access = { identity } satisfies TaskAccessContext;
-    const resolution = await backend.resolveTaskReference(context.req.param('reference'), access);
-    if (resolution.outcome === 'not-found') return context.json({ error: 'not_found' }, 404);
+    const resolution = await backend.resolveProjectTaskReference?.(
+      context.req.param('reference'),
+      access,
+    );
+    if (!resolution || resolution.outcome === 'not-found')
+      return context.json({ error: 'not_found' }, 404);
     const outcome = await backend.addComment(
       resolution.reference.native,
       parsed.data.body,

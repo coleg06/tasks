@@ -165,6 +165,7 @@ import {
   projectFavorite,
   savedFiltersApi,
 } from './tasks/customization';
+import { manageParticipants } from './tasks/participants';
 import { registerReminderRoutes } from './tasks/reminders';
 import {
   completeSprint,
@@ -965,6 +966,9 @@ app.post('/api/tasks/:taskKey/attachments', uploadTaskAttachment);
 app.get('/api/tasks/:taskKey/attachments/:attachmentKey/download', downloadTaskAttachment);
 app.delete('/api/tasks/:taskKey/attachments/:attachmentKey', deleteTaskAttachment);
 app.patch('/api/tasks/:taskKey', updateTask);
+app.get('/api/tasks/:taskKey/participant-candidates', manageParticipants);
+app.put('/api/tasks/:taskKey/participants/:userId', manageParticipants);
+app.delete('/api/tasks/:taskKey/participants/:userId', manageParticipants);
 app.post('/api/tasks/:taskKey/comments', createComment);
 app.delete('/api/tasks/:taskKey/comments/:commentId', deleteComment);
 app.post('/api/tasks/:taskKey/reorder', reorderTask);

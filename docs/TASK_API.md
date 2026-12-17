@@ -71,6 +71,9 @@ sets; the CSRF cookie and `Origin` rules are the same.)
 | `GET /api/tasks?view=&q=&project=&sort=&hideAgent=1` | List tasks. `view` is `open` (default; in progress or blocked), `mine`, `backlog`, `completed`, `all` (every status), `inbox` (your private Personal project), `today` (unfinished due today or overdue) or `upcoming` (unfinished due today through six days ahead). Calendar views use your saved IANA timezone (UTC by default). `q` is a case-insensitive substring match on title and description (at most 120 characters). Up to 500 results; a view that holds more returns the first 500 by the sort order, the same for every view. |
 | `POST /api/tasks` | Create. An optional `mutationKey` (UUID) makes the create idempotent. Returns 201 with the task. |
 | `GET /api/tasks/:taskKey` | The task plus `comments`, `activity` (its history), `canEdit` and `canComment` |
+| `GET /api/tasks/:taskKey/participant-candidates` | Shared-project editors can look up active workspace members with `tasks.view`. Returns IDs, names and emails for at most 50 users. Optional `q` filters by a literal substring of name or email (at least two characters after trimming, otherwise 400). |
+| `PUT /api/tasks/:taskKey/participants/:userId` | Task editors can add an eligible participant. Returns 204. |
+| `DELETE /api/tasks/:taskKey/participants/:userId` | Task editors can remove a participant. Returns 204. |
 | `PATCH /api/tasks/:taskKey` | Update any subset of the fields above. Send `If-Match: "<version>"` to fail with 409 `version_conflict` (and the current task) when someone else changed it first. Without the header the update applies to the version just read and still cannot overwrite a concurrent write. |
 | `DELETE /api/tasks/:taskKey` | Soft-archive using the existing `archived_at` field; no permanent deletion. Requires project edit access. Returns `{key, version}`. |
 | `POST /api/tasks/:taskKey/restore` | Restore an archived task with project edit access. Returns `{key, version}`. |
@@ -82,6 +85,18 @@ sets; the CSRF cookie and `Origin` rules are the same.)
 | `GET /api/projects/:projectKey/assignees` | Who a task in the project can be assigned to |
 | `/api/admin/...` | User administration and "view as" (task managers) |
 | `/api/events/...`, `/api/event-*` | The events module, when enabled |
+
+After migration 0035, shared-project task details include `participants`. Active workspace members
+with `tasks.view` who are added to a task can open it by direct link, read its comments and activity,
+post comments and receive mentions and comment notifications according to their preferences.
+Participation alone gives no access to project lists, related tasks, attachments, task edits or
+comment deletion. Participant-only reads omit raw source metadata and content. Moving a task to
+another project removes all participant grants and records each removal in the audit log.
+Removing a participant leaves any independent project access intact.
+
+Only new portal design requests automatically add the requester, matching an eligible workspace
+member by email. A skipped match is recorded only in the audit log. Replaying a request does
+not restore a removed grant.
 
 A request body of more than 1 MiB (50 MiB plus form overhead for an asset upload) is refused with 413
 before it is read, and a body that is not valid JSON answers 400 `invalid_json`.

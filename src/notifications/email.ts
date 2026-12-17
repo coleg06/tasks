@@ -1,6 +1,7 @@
 import { tenantProfile, tenantTitle } from '../../shared/tenant-profile';
 import { tenantExtensions } from '../../shared/tenant-profile-support';
 import type { Env } from '../env';
+import { participantAccess, participantsAvailable } from '../persistence/task-participants';
 import { outboundLinkOrigin } from '../runtime/identity-config';
 import {
   aggregateDigest,
@@ -169,7 +170,12 @@ export function notificationsConfigured(env: Env) {
   }
 }
 
-export function taskNotificationAccessStatement(env: Env, userId: number, taskKey: string) {
+export function taskNotificationAccessStatement(
+  env: Env,
+  userId: number,
+  taskKey: string,
+  participants = false,
+) {
   return env.DB.prepare(
     `SELECT 1 AS allowed
      FROM tasks t
@@ -193,6 +199,7 @@ export function taskNotificationAccessStatement(env: Env, userId: number, taskKe
              p.visibility = 'workspace'
              OR wm.role IN ('owner','admin')
              OR pm.user_id IS NOT NULL
+             ${participants ? `OR ${participantAccess('wm.user_id')}` : ''}
              OR EXISTS (
                SELECT 1 FROM effective_user_permissions manage_up
                WHERE manage_up.user_id = wm.user_id AND manage_up.permission_key = 'tasks.manage'
@@ -215,8 +222,10 @@ export function notificationAccessStatement(
   userId: number,
   entityType: NotificationEntity,
   entityKey: string,
+  participants = false,
 ) {
-  if (entityType === 'task') return taskNotificationAccessStatement(env, userId, entityKey);
+  if (entityType === 'task')
+    return taskNotificationAccessStatement(env, userId, entityKey, participants);
   if (entityType === 'deadline_digest') return env.DB.prepare('SELECT 0 AS allowed');
   return env.DB.prepare(`SELECT 1 AS allowed FROM events e
     JOIN workspace_members wm ON wm.workspace_id = e.workspace_id AND wm.user_id = ?
@@ -234,8 +243,19 @@ export async function canReceiveNotification(
   userId: number,
   entityType: NotificationEntity,
   entityKey: string,
+  kind?: NotificationKind,
 ) {
-  const access = await notificationAccessStatement(env, userId, entityType, entityKey).first<{
+  const participants =
+    entityType === 'task' &&
+    (kind === 'comment' || kind === 'mention') &&
+    (await participantsAvailable(env.DB));
+  const access = await notificationAccessStatement(
+    env,
+    userId,
+    entityType,
+    entityKey,
+    participants,
+  ).first<{
     allowed: number;
   }>();
   return Boolean(access?.allowed);
@@ -245,6 +265,7 @@ export function taskNotificationOutboxStatement(
   env: Env,
   notification: UserNotification,
   requiredAuditRequestId: string,
+  participants = false,
 ) {
   if (
     !taskAlertPublisherConfigured(env) ||
@@ -286,6 +307,7 @@ export function taskNotificationOutboxStatement(
              project.visibility = 'workspace'
              OR wm.role IN ('owner','admin')
              OR pm.user_id IS NOT NULL
+             ${participants ? `OR ${participantAccess('wm.user_id')}` : ''}
              OR EXISTS (
                SELECT 1 FROM effective_user_permissions manage_up
                WHERE manage_up.user_id = u.id AND manage_up.permission_key = 'tasks.manage'
@@ -342,6 +364,7 @@ async function prepareNotification(
       notification.userId,
       notification.entityType,
       notification.entityKey,
+      notification.kind,
     ))
   ) {
     return { status: 'skipped' as const };

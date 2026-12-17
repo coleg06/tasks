@@ -30,6 +30,10 @@ vi.mock('../../web/src/api/queries', () => ({
       updatedAt: '2026-01-01T00:00:00Z',
       status: state.status,
       canEdit: state.canEdit,
+      canComment: true,
+      participantOnly: !state.canEdit,
+      participants: [{ id: 2, name: 'Requester', email: 'requester@example.test', active: 1 }],
+
       priority: null,
       effort: null,
       assignee: null,
@@ -103,7 +107,10 @@ describe('task header Complete action', () => {
       );
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    expect(document.querySelector('[role=listbox]')).not.toBeNull();
+    expect(document.querySelector('[role=listbox]')?.textContent).toContain('Requester');
+    expect(
+      document.querySelector('[aria-label="Remove requester@example.test from participants"]'),
+    ).not.toBeNull();
     act(() =>
       input.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
@@ -138,6 +145,48 @@ describe('task header Complete action', () => {
     state.pending = true;
     render();
     expect(document.querySelector<HTMLInputElement>('.markdown input')?.disabled).toBe(true);
+  });
+  it('shows the conversation without participant management or attachments to a participant', () => {
+    state.canEdit = false;
+    render();
+    expect(document.querySelector('.task-participant')?.textContent).toContain('Requester');
+    expect(document.querySelector('[aria-label="Add a comment"]')).not.toBeNull();
+    expect(document.querySelector('.detail-body')?.textContent).not.toMatch(
+      /Add participant|Attachments/,
+    );
+    expect(
+      document.querySelector('[aria-label="Remove requester@example.test from participants"]'),
+    ).toBeNull();
+  });
+  it('queries workspace participants only after two trimmed search characters', () => {
+    const fetch = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', fetch);
+    render();
+    const add = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Add participant',
+    );
+    if (!add) throw new Error('Add participant missing');
+    act(() => add.click());
+    const input = document.querySelector<HTMLInputElement>('.participant-search');
+    if (!input) throw new Error('Participant search missing');
+    const type = (text: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+          input,
+          text,
+        );
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    type(' a ');
+    expect(fetch).not.toHaveBeenCalledWith(
+      expect.stringContaining('participant-candidates'),
+      expect.anything(),
+    );
+    type(' a+ ');
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/tasks/TASK-1/participant-candidates?q=a%2B',
+      expect.anything(),
+    );
   });
   it('respects edit permissions', () => {
     state.canEdit = false;

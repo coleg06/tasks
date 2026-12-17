@@ -15,9 +15,10 @@ FROM node:24.23.0-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4
 # Both final images execute self-contained bundles with node only. Keep the
 # pinned base, but remove its unused installers and their transitive packages.
 # The build stage and Dockerfile.base still need npm to prepare tenant builds.
-# Refresh the pinned Alpine packages for CVE-2026-140044 (BusyBox).
+# Refresh the pinned Alpine packages. BusyBox takes a patched floor for CVE-2026-140044 because
+# Alpine drops superseded revisions, so an exact pin stops resolving when a new one lands.
 RUN apk add --no-cache --upgrade libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 \
-      busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 \
+      'busybox>=1.37.0-r34' 'busybox-binsh>=1.37.0-r34' 'ssl_client>=1.37.0-r34' \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
       /opt/yarn-* \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \

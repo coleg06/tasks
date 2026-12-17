@@ -178,7 +178,9 @@ describe('task notification email', () => {
       },
     );
     expect(result).toEqual({ status: 'skipped' });
-    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(prepare).toHaveBeenNthCalledWith(1, expect.stringContaining('sqlite_master'));
+    expect(prepare).toHaveBeenNthCalledWith(2, expect.stringContaining('SELECT 1 AS allowed'));
     expect(fetchMock).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });

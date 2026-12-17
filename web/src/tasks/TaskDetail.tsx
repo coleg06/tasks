@@ -39,6 +39,7 @@ import { PortableSprints } from './PortableSprints';
 import { PortableTaskRelations } from './PortableTaskRelations';
 import { Subtasks } from './Subtasks';
 import { TaskAttachments } from './TaskAttachments';
+import { TaskParticipants } from './TaskParticipants';
 import { TaskPlanningEditor } from './TaskPlanningEditor';
 import { TaskReminders } from './TaskReminders';
 
@@ -169,7 +170,13 @@ function activityChanges(event: TaskActivity) {
   });
 }
 
-function activityAction(action: string) {
+function activityAction(event: TaskActivity) {
+  const { action, changes } = event;
+  const participant = 'participant' in changes ? String(changes.participant) : 'a participant';
+  if (action === 'participant_added') return `added ${participant} as a participant`;
+  if (action === 'participant_removed') return `removed ${participant} from participants`;
+  if (action === 'participant_skipped')
+    return 'could not add the requester because no eligible workspace account matched';
   if (action === 'recurrence_completed') return 'completed an occurrence';
   if (action === 'sprint_rolled_over') return 'rolled over this issue from a completed sprint';
   if (action === 'archived') return 'archived this task';
@@ -204,8 +211,16 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
   const projects = useProjects(true);
   const patch = usePatchTask();
   const archive = useArchiveTask();
-  const detail = task.data;
-  const assignees = useAssignees(detail?.project.key);
+  const detail = task.isError ? undefined : task.data;
+  const assignees = useAssignees(detail?.participantOnly ? undefined : detail?.project.key);
+  const mentions = new Map((assignees.data ?? []).map((person) => [person.email, person]));
+  if (detail?.assignee?.email)
+    mentions.set(detail.assignee.email, {
+      name: detail.assignee.name,
+      email: detail.assignee.email,
+    });
+  for (const person of detail?.participants ?? [])
+    if (person.active) mentions.set(person.email, person);
   const currentProject = (projects.data ?? []).find((p) => p.key === detail?.project.key);
   const isLegacyAgile = tenantProfile.tasks.apiMode === 'legacy' && detail?.issueType !== undefined;
   const sprintsQuery = useSprints(
@@ -215,7 +230,10 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
   );
   const projectEpics = useTasks(
     { view: 'all', project: detail?.project.key, issueType: 'epic' },
-    isLegacyAgile && detail?.issueType !== 'epic' && currentProject?.type !== 'personal',
+    !detail?.participantOnly &&
+      isLegacyAgile &&
+      detail?.issueType !== 'epic' &&
+      currentProject?.type !== 'personal',
   );
   const createEpicIssue = useCreateTask();
   const [newEpicIssueTitle, setNewEpicIssueTitle] = useState('');
@@ -655,7 +673,9 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                         </dd>
                       </div>
                     ) : null}
-                    {detail.issueType !== 'epic' && currentProject?.type !== 'personal' ? (
+                    {!detail.participantOnly &&
+                    detail.issueType !== 'epic' &&
+                    currentProject?.type !== 'personal' ? (
                       <div>
                         <dt>Epic</dt>
                         <dd>
@@ -690,7 +710,9 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                 ) : null}
               </dl>
 
-              {!portable ? <TaskReminders taskKey={taskKey} dueDate={detail.dueDate} /> : null}
+              {!portable && !detail.participantOnly ? (
+                <TaskReminders taskKey={taskKey} dueDate={detail.dueDate} />
+              ) : null}
               <section className="detail-section">
                 <h2>Description</h2>
                 {canEdit ? (
@@ -727,7 +749,7 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                 )}
               </section>
 
-              {isLegacyAgile && detail.issueType === 'epic' ? (
+              {!detail.participantOnly && isLegacyAgile && detail.issueType === 'epic' ? (
                 <section className="detail-section epic-issues-section">
                   <h2>
                     Issues in this epic
@@ -828,14 +850,15 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                 <p role="alert">
                   Could not load task capabilities. Sub-tasks and editing are unavailable.
                 </p>
-              ) : !portable || capabilities.data?.capabilities?.parentTasks === true ? (
+              ) : (!portable && !detail.participantOnly) ||
+                capabilities.data?.capabilities?.parentTasks === true ? (
                 <Subtasks
                   task={detail}
                   onOpen={onOpen ?? (() => {})}
                   allowPortableCreate={canManage && capabilities.data?.mutations?.create === true}
                 />
               ) : null}
-              {!portable ? (
+              {!portable && !detail.participantOnly ? (
                 <TaskAttachments
                   taskKey={taskKey}
                   attachments={detail.attachments}
@@ -852,6 +875,7 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                 </section>
               ) : null}
 
+              {detail.participants && <TaskParticipants task={detail} />}
               <section className="detail-section">
                 <h2>
                   <MessageSquare aria-hidden="true" /> Comments
@@ -882,9 +906,9 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                   <p className="detail-empty">No comments yet.</p>
                 ) : null}
 
-                {permissions.includes('tasks.comment') &&
+                {detail.canComment &&
                 (!portable ||
-                  (detail.canComment &&
+                  (permissions.includes('tasks.comment') &&
                     capabilities.isSuccess &&
                     capabilities.data.mutations?.comment === true)) ? (
                   <form
@@ -894,7 +918,7 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                   >
                     <MentionTextarea
                       onChange={setCommentBody}
-                      people={assignees.data ?? []}
+                      people={[...mentions.values()]}
                       value={commentBody}
                     />
                     <div className="comment-form-footer">
@@ -924,7 +948,7 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                       <Avatar email={event.actor.email} name={event.actor.name} />
                       <div>
                         <p>
-                          <strong>{event.actor.name}</strong> {activityAction(event.action)}
+                          <strong>{event.actor.name}</strong> {activityAction(event)}
                         </p>
                         <time dateTime={event.createdAt}>{timestamp(event.createdAt)}</time>
                         {changes.length ? (

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.16.0
+
+- Share one task in a shared project with eligible workspace members. Participants can open the task, read its history, comment, exchange mentions and follow comments without gaining project access.
+- Manage participants from task details and record changes in task activity.
+- Automatically add eligible requesters only on new design requests, without sending an invitation. Moving a task to another project revokes its participant grants.
+
 ## 1.15.2
 
 - Show the task list cap notice only for the legacy task route, whose list stops at 500 rows. Portable lists load every page and no longer claim tasks were omitted.

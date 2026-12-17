@@ -39,6 +39,7 @@ import type {
 import type { Env } from '../env';
 import { mcpTaskViews, type TaskView, taskViewFilter } from '../tasks/views';
 import { agileSchemaAvailable } from './agile-schema';
+import { participantAccess, participantsAvailable } from './task-participants';
 import { taskPlanningAvailable } from './task-planning-schema';
 
 export type D1TaskBackendReads = TaskReadBackend;
@@ -216,6 +217,9 @@ type D1TaskRowQuery = TaskListQuery & {
 };
 
 type D1TaskDetailRows = {
+  participantOnly: boolean;
+  canDeleteOwn: boolean;
+  participants?: { id: number; name: string; email: string; active: number }[];
   task: D1TaskRow;
   canEdit: boolean;
   canComment: boolean;
@@ -343,6 +347,22 @@ export const D1_PROJECT_ACCESS = `EXISTS (
     )
 )`;
 
+// Only for direct references. Project directories, list filters and edit gates stay project-scoped.
+export function taskAccessClause(userId: number, participants: boolean, project = true) {
+  if (!project)
+    return participants
+      ? { sql: participantAccess('?'), bindings: [userId] }
+      : { sql: '0', bindings: [] };
+  return participants
+    ? { sql: `(${D1_PROJECT_ACCESS} OR ${participantAccess('?')})`, bindings: [userId, userId] }
+    : { sql: D1_PROJECT_ACCESS, bindings: [userId] };
+}
+
+export async function singleTaskAccess(db: Env['DB'], userId: number) {
+  const enabled = await participantsAvailable(db);
+  return { enabled, ...taskAccessClause(userId, enabled) };
+}
+
 /** Kept byte-for-byte equivalent to the edit clause used by the legacy handlers. */
 export const D1_PROJECT_EDIT_ACCESS = `EXISTS (
   SELECT 1 FROM workspace_members edit_wm
@@ -378,7 +398,7 @@ export function parseD1Json(value: string | null | undefined): Record<string, un
   }
 }
 
-export function publicD1Comment(row: D1CommentRow, currentUserId: number) {
+export function publicD1Comment(row: D1CommentRow, currentUserId: number | null) {
   return {
     id: row.id,
     body: row.body,
@@ -743,7 +763,7 @@ function historyChanges(value: string): readonly TaskFieldChange[] {
 
 function commentView(
   row: D1CommentRow,
-  currentUserId: number,
+  currentUserId: number | null,
   canManageComments: boolean,
 ): TaskCommentView {
   const comment: TaskComment = {
@@ -765,6 +785,32 @@ function commentView(
     comment,
     access: { canDelete: row.author_user_id === currentUserId || canManageComments },
   };
+}
+
+// Relationship changes and importer-specific audit data can identify other tasks.
+const participantFields = new Set([
+  'title',
+  'description',
+  'status',
+  'priority',
+  'effort',
+  'assigneeEmail',
+  'dueDate',
+  'dueTime',
+  'dueTimezone',
+  'deadlineDate',
+  'durationMinutes',
+  'completedAt',
+  'participant',
+  'commentId',
+  'reason',
+]);
+
+function participantEvent(row: D1TaskEventRow) {
+  const changes = Object.entries(parseD1Json(row.changes_json)).filter(([field]) =>
+    participantFields.has(field),
+  );
+  return { ...row, changes_json: JSON.stringify(Object.fromEntries(changes)) };
 }
 
 function historyEvent(row: D1TaskEventRow): TaskHistoryEvent {
@@ -835,9 +881,24 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
 
   constructor(private readonly db: Env['DB']) {}
 
-  async resolveTaskReference(reference: string, context: TaskAccessContext) {
+  resolveTaskReference(reference: string, context: TaskAccessContext) {
+    return this.resolveReference(reference, context, true);
+  }
+
+  resolveProjectTaskReference(reference: string, context: TaskAccessContext) {
+    return this.resolveReference(reference, context, false);
+  }
+
+  private async resolveReference(
+    reference: string,
+    context: TaskAccessContext,
+    allowParticipants: boolean,
+  ) {
     const userId = await this.userId(context);
     if (!userId) return { outcome: 'not-found' as const };
+    const access = allowParticipants
+      ? await singleTaskAccess(this.db, userId)
+      : taskAccessClause(userId, false);
     const trimmed = reference.trim();
     const agile = await agileSchemaAvailable(this.db);
     const keyColumns = agile ? 't.id, t.task_key, t.seq, t.issue_key' : 't.id, t.task_key, t.seq';
@@ -846,10 +907,10 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
         `SELECT ${keyColumns} FROM tasks t
          JOIN projects p ON p.id = t.project_id
          WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL
-           AND ${D1_PROJECT_ACCESS}
+           AND ${access.sql}
          LIMIT 1`,
       )
-      .bind(trimmed, userId)
+      .bind(trimmed, ...access.bindings)
       .first<Pick<D1TaskRow, 'id' | 'seq' | 'task_key' | 'issue_key'>>();
     if (!row && agile && ISSUE_KEY_PATTERN.test(trimmed)) {
       const upperKey = trimmed.toUpperCase();
@@ -865,10 +926,10 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
              )
            )
              AND t.archived_at IS NULL AND p.archived_at IS NULL
-             AND ${D1_PROJECT_ACCESS}
+             AND ${access.sql}
            LIMIT 1`,
         )
-        .bind(upperKey, upperKey, userId)
+        .bind(upperKey, upperKey, ...access.bindings)
         .first<Pick<D1TaskRow, 'id' | 'seq' | 'task_key' | 'issue_key'>>();
     }
     const sequence = /^(?:T-)?([1-9][0-9]*)$/i.exec(trimmed)?.[1];
@@ -878,10 +939,10 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
           `SELECT ${keyColumns} FROM tasks t
            JOIN projects p ON p.id = t.project_id
            WHERE t.seq = ? AND t.archived_at IS NULL AND p.archived_at IS NULL
-             AND ${D1_PROJECT_ACCESS}
+             AND ${access.sql}
            LIMIT 1`,
         )
-        .bind(Number(sequence), userId)
+        .bind(Number(sequence), ...access.bindings)
         .first<Pick<D1TaskRow, 'id' | 'seq' | 'task_key' | 'issue_key'>>();
     }
     if (!row) return { outcome: 'not-found' as const };
@@ -968,7 +1029,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       ...(detail.comments
         ? {
             comments: detail.comments.map((row) =>
-              commentView(row, userId, detail.canManageComments),
+              commentView(row, detail.canDeleteOwn ? userId : null, detail.canManageComments),
             ),
           }
         : {}),
@@ -990,7 +1051,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       agileSchemaAvailable(this.db),
     ]);
     const epicIssues =
-      agile && detail.task.issue_type === 'epic'
+      !detail.participantOnly && agile && detail.task.issue_type === 'epic'
         ? (
             await this.db
               .prepare(`SELECT ${d1TaskColumns(false, attachmentsAvailable, agile)}
@@ -1005,7 +1066,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
           ).results
         : null;
     const epicProgress =
-      agile && detail.task.issue_type === 'epic'
+      !detail.participantOnly && agile && detail.task.issue_type === 'epic'
         ? await this.db
             .prepare(
               `SELECT
@@ -1034,7 +1095,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       : undefined;
     return {
       task: {
-        ...publicD1Task(detail.task, true, userId),
+        ...publicD1Task(detail.task, !detail.participantOnly, userId),
         ...(aliases ? { aliases } : {}),
         ...(epicIssues
           ? {
@@ -1047,31 +1108,39 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
               },
             }
           : {}),
-        subtasks: (
-          await this.db
-            .prepare(`SELECT ${d1TaskColumns(false, attachmentsAvailable, agile)}
+        subtasks: detail.participantOnly
+          ? []
+          : (
+              await this.db
+                .prepare(`SELECT ${d1TaskColumns(false, attachmentsAvailable, agile)}
           FROM tasks t JOIN projects p ON p.id = t.project_id
           JOIN workspaces w ON w.id = p.workspace_id
           LEFT JOIN users u ON u.id = t.assignee_user_id
           JOIN users creator ON creator.id = t.created_by_user_id
           WHERE t.parent_task_id = ? AND t.archived_at IS NULL
           ORDER BY t.manual_sort_key IS NULL, t.manual_sort_key, t.sort_key`)
-            .bind(detail.task.id)
-            .all<D1TaskRow>()
-        ).results.map((row) => publicD1Task(row, false, userId)),
-        attachments: attachmentsAvailable
-          ? (
-              await this.db
-                .prepare(`SELECT attachment_key AS key, original_filename AS filename,
+                .bind(detail.task.id)
+                .all<D1TaskRow>()
+            ).results.map((row) => publicD1Task(row, false, userId)),
+        attachments:
+          !detail.participantOnly && attachmentsAvailable
+            ? (
+                await this.db
+                  .prepare(`SELECT attachment_key AS key, original_filename AS filename,
           content_type AS contentType, size_bytes AS sizeBytes, checksum_sha256 AS checksumSha256,
           created_at AS createdAt FROM task_attachments WHERE task_id=? AND deleted_at IS NULL ORDER BY id`)
-                .bind(detail.task.id)
-                .all()
-            ).results
-          : [],
+                  .bind(detail.task.id)
+                  .all()
+              ).results
+            : [],
+        ...(detail.participants
+          ? { participants: detail.participants, participantOnly: detail.participantOnly }
+          : {}),
         canEdit: detail.canEdit,
         canComment: detail.canComment,
-        comments: (detail.comments ?? []).map((row) => publicD1Comment(row, userId)),
+        comments: (detail.comments ?? []).map((row) =>
+          publicD1Comment(row, detail.canDeleteOwn ? userId : null),
+        ),
         activity: (detail.activity ?? []).map((row) => ({
           id: row.id,
           action: row.action,
@@ -1402,20 +1471,42 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       taskAttachmentsAvailable(this.db),
       agileSchemaAvailable(this.db),
     ]);
+    const access = await singleTaskAccess(this.db, userId);
     const task = await this.db
       .prepare(
-        `SELECT ${d1TaskColumns(planning, attachments, agile)}, t.source_content_json
+        `SELECT ${d1TaskColumns(planning, attachments, agile)}, t.source_content_json, ${D1_PROJECT_ACCESS} AS project_access
          FROM tasks t
          JOIN projects p ON p.id = t.project_id
          JOIN workspaces w ON w.id = p.workspace_id
          LEFT JOIN users u ON u.id = t.assignee_user_id
          JOIN users creator ON creator.id = t.created_by_user_id
          WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL
-           AND ${D1_PROJECT_ACCESS}`,
+           AND ${access.sql}`,
       )
-      .bind(reference, userId)
-      .first<D1TaskRow>();
+      .bind(userId, reference, ...access.bindings)
+      .first<D1TaskRow & { project_access: number }>();
     if (!task) return null;
+    const participantOnly = task.project_access === 0;
+    // Neither representation may expose related tasks, attachment metadata or raw importer data.
+    if (participantOnly) {
+      Object.assign(task, {
+        parent_key: null,
+        parent_seq: null,
+        parent_title: null,
+        epic_json: null,
+        epic_total_count: null,
+        epic_completed_count: null,
+        epic_total_points: null,
+        epic_completed_points: null,
+        subtask_count: 0,
+        completed_subtask_count: 0,
+        attachment_count: 0,
+        project_description: null,
+        source_metadata_json: null,
+        source_content_json: null,
+        source_system: null,
+      });
+    }
     const editAccess = await this.db
       .prepare(
         `SELECT p.id, p.workspace_id, p.project_key, p.project_type, p.personal_owner_user_id
@@ -1424,6 +1515,20 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       )
       .bind(task.project_key, userId)
       .first<{ id: number }>();
+    const participants =
+      access.enabled && task.project_type === 'shared'
+        ? (
+            await this.db
+              .prepare(`SELECT tp.user_id AS id, u.email,
+            COALESCE(NULLIF(TRIM(u.first_name || ' ' || u.last_name), ''), u.email) AS name,
+            active.user_id IS NOT NULL AS active
+          FROM task_participants tp JOIN users u ON u.id=tp.user_id
+          LEFT JOIN active_task_participants active ON active.task_id=tp.task_id AND active.user_id=tp.user_id
+          WHERE tp.task_id=? AND (active.user_id IS NOT NULL OR ?=1) ORDER BY name,u.email`)
+              .bind(task.id, editAccess ? 1 : 0)
+              .all<{ id: number; name: string; email: string; active: number }>()
+          ).results
+        : undefined;
     const commentAccess = await this.db
       .prepare(
         `SELECT 1 AS allowed FROM effective_user_permissions
@@ -1475,11 +1580,18 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       : undefined;
     return {
       task,
+      participantOnly,
+      canDeleteOwn: !participantOnly && Boolean(commentAccess?.allowed),
+      ...(participants ? { participants } : {}),
       canEdit: Boolean(editAccess),
-      canComment: Boolean(commentAccess?.allowed),
+      canComment: Boolean(
+        commentAccess?.allowed || participants?.some((p) => p.active && p.id === userId),
+      ),
       canManageComments: Boolean(commentManageAccess?.allowed),
       ...(comments ? { comments } : {}),
-      ...(activity ? { activity } : {}),
+      ...(activity
+        ? { activity: participantOnly ? activity.map(participantEvent) : activity }
+        : {}),
     };
   }
 

@@ -255,6 +255,12 @@ export interface TaskReadBackend {
 }
 
 export interface TaskBackend extends TaskReadBackend {
+  /** Required for portable updates and comments. Exclude task-only grants, even for aliases.
+   * Writers must still authorize the operation when committing the mutation. */
+  resolveProjectTaskReference?(
+    reference: string,
+    context: TaskAccessContext,
+  ): Promise<TaskReferenceResolution>;
   createTask(
     input: TaskCreateInput,
     context: TaskMutationContext,

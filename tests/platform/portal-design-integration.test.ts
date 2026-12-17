@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tenantProfile } from '../../shared/tenant-profile';
 import { tenantExtensions } from '../../shared/tenant-profile-support';
 import { app } from '../../src/app';
@@ -16,6 +16,8 @@ import {
   type PortalDesignRequest,
   portalDesignRequestSchema,
 } from '../../src/integrations/portal-design';
+import { taskNotificationOutboxStatement } from '../../src/notifications/email';
+import { retryTaskAlertOutbox } from '../../src/notifications/portal';
 import { SqliteDatabase } from '../../src/platform/sqlite/driver';
 import { readMigrations, runMigrations } from '../../src/platform/sqlite/migrate';
 import { effectiveMigrationsDirectory } from '../support/migrations';
@@ -295,6 +297,90 @@ describe.runIf(enabled)('design integration with real SQLite transactions', () =
       .run();
     expect((await health()).status).toBe(503);
   });
+  it('adds a matching requester once and never restores removed access on replay', async () => {
+    const requester = await user(payload.requester.email.toUpperCase());
+    const headers = { Cookie: await cookie(requester.email) };
+    const url = `${origin}/r/portal-design-request/${id}`;
+    expect((await app.request(url, { headers }, env)).status).toBe(404);
+    expect((await request()).status).toBe(201);
+    expect((await request()).status).toBe(200);
+    expect((await app.request(url, { headers }, env)).status).toBe(302);
+    expect(await count('task_participants')).toBe(1);
+    expect(await db.prepare('SELECT user_id FROM task_participants').first()).toMatchObject({
+      user_id: requester.id,
+    });
+    expect(await count('task_events')).toBe(2);
+    expect(await count('notification_outbox')).toBe(0);
+    expect(await count('notification_deliveries')).toBe(0);
+    db.raw.exec('DELETE FROM task_participants');
+    expect((await request()).status).toBe(200);
+    expect(await count('task_participants')).toBe(0);
+    expect((await app.request(url, { headers }, env)).status).toBe(404);
+  });
+  it.runIf(tenantProfile.capabilities.portalAlerts)(
+    'checks participant grants when queuing and retrying comment alerts',
+    async () => {
+      const requester = await user(payload.requester.email);
+      await db.prepare('UPDATE users SET portal_db_id=42 WHERE id=?').bind(requester.id).run();
+      await db
+        .prepare(
+          'INSERT INTO user_notification_preferences(user_id,comment_in_app,mention_in_app) VALUES (?,1,1)',
+        )
+        .bind(requester.id)
+        .run();
+      expect((await request()).status).toBe(201);
+      const audit = await db
+        .prepare("SELECT request_id,entity_key FROM audit_events WHERE action='task.created'")
+        .first<{ request_id: string; entity_key: string }>();
+      if (!audit) throw new Error('Missing creation audit');
+      env.TASK_ALERT_PUBLISHER_SECRET = 'p'.repeat(40);
+      const gateway = vi.fn(async () => new Response('{}', { status: 202 }));
+      vi.stubGlobal('fetch', gateway);
+      try {
+        for (const kind of ['comment', 'mention'] as const) {
+          const statement = taskNotificationOutboxStatement(
+            env,
+            {
+              userId: requester.id,
+              kind,
+              entityType: 'task',
+              entityKey: audit.entity_key,
+              taskVersion: 1,
+              dedupeKey: kind,
+              heading: 'Update',
+              message: 'Update',
+              subject: 'Update',
+              url: origin,
+            },
+            audit.request_id,
+            true,
+          );
+          expect((await statement?.run())?.meta.changes).toBe(1);
+          if (kind === 'mention') db.raw.exec('DELETE FROM task_participants');
+          expect(await retryTaskAlertOutbox(env)).toEqual({
+            attempted: kind === 'comment' ? 1 : 0,
+          });
+        }
+        expect(gateway).toHaveBeenCalledTimes(1);
+        expect(
+          (await db.prepare('SELECT status FROM notification_outbox ORDER BY id').all()).results,
+        ).toEqual([{ status: 'delivered' }, { status: 'dead_letter' }]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+  it.each([
+    "UPDATE users SET status='disabled' WHERE id=?",
+    'DELETE FROM workspace_members WHERE user_id=?',
+    'DELETE FROM user_permissions WHERE user_id=?',
+  ])('skips an ineligible requester after %s', async (sql) => {
+    const requester = await user(payload.requester.email);
+    await db.prepare(sql).bind(requester.id).run();
+    expect((await request()).status).toBe(201);
+    expect(await count('task_participants')).toBe(0);
+    expect(await count('tasks')).toBe(1);
+  });
   it('creates once atomically, replays reordered JSON, retains human edits, and conflicts on changed payload', async () => {
     const responses = await Promise.all([request(), request()]);
     expect(responses.map((r) => r.status).sort()).toEqual([200, 201]);
@@ -317,6 +403,12 @@ describe.runIf(enabled)('design integration with real SQLite transactions', () =
     expect(row?.sort_key).toContain(payload.needed_by);
     expect(await count('tasks')).toBe(1);
     expect(await count('task_events')).toBe(1);
+    expect(await count('task_participants')).toBe(0);
+    expect(
+      await db
+        .prepare("SELECT changes_json FROM audit_events WHERE action='task.participant_skipped'")
+        .first(),
+    ).toMatchObject({ changes_json: JSON.stringify({ reason: 'no_eligible_workspace_user' }) });
     expect(
       (
         await db

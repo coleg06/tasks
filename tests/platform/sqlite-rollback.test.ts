@@ -106,9 +106,12 @@ describe('SQLite rollback to the actual v1.10.0 migration checker', () => {
         FROM users u JOIN projects p JOIN sprints s ON s.project_id=p.id
         WHERE u.email='rollback@example.org' AND s.sprint_key='rollback-sprint' LIMIT 1;
         INSERT INTO task_key_aliases(alias,task_id) SELECT 'OLD-99', id FROM tasks WHERE task_key='agile-rollback';`);
+      db.exec(`INSERT INTO task_participants(task_id,user_id,added_by_user_id)
+        SELECT id,created_by_user_id,created_by_user_id FROM tasks WHERE task_key='agile-rollback'`);
       expect(rollbackTo110(db, migrations, backupPath).rolledBack).toHaveLength(
         migrations.filter((m) => m.name >= '0021_').length,
       );
+      expect(() => db.prepare('SELECT * FROM task_participants')).toThrow();
       expect(() => db.prepare('SELECT * FROM sprints')).toThrow();
       expect(() => db.prepare('SELECT * FROM task_key_aliases')).toThrow();
       expect(() => db.prepare('SELECT * FROM task_attachments')).toThrow();
@@ -221,6 +224,9 @@ describe('SQLite rollback to the actual v1.10.0 migration checker', () => {
             )
             .get(),
         ).toEqual({ manual_sort_key: 'a1', recurrence_count: 2 });
+        expect(snapshot.prepare('SELECT COUNT(*) AS n FROM task_participants').get()).toEqual({
+          n: 1,
+        });
         expect(snapshot.prepare('SELECT COUNT(*) AS n FROM task_labels').get()).toEqual({ n: 1 });
         expect(snapshot.prepare('SELECT query FROM saved_filters').get()).toEqual({
           query: '@combined & today',
@@ -268,6 +274,7 @@ describe('SQLite rollback to the actual v1.10.0 migration checker', () => {
       expect(runMigrations(db, migrations).applied).toEqual(
         migrations.filter((m) => m.name >= '0021_').map((m) => m.name),
       );
+      expect(db.prepare('SELECT * FROM active_task_participants').all()).toEqual([]);
       expect(db.prepare('SELECT timezone, task_creation_mode FROM user_preferences').get()).toEqual(
         { timezone: 'UTC', task_creation_mode: 'quick' },
       );

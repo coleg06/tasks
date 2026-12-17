@@ -201,7 +201,11 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   ) {
     headers.set('Content-Type', 'application/json');
   }
-  const safeRead = method === 'GET' && path.startsWith('/api/') && !path.startsWith('/api/admin');
+  const safeRead =
+    method === 'GET' &&
+    path.startsWith('/api/') &&
+    !path.startsWith('/api/admin') &&
+    !path.split('?')[0]?.endsWith('/participant-candidates');
   if (safeRead && !navigator.onLine) {
     const cached = await readCached<T>(path);
     if (cached !== undefined) return cached;
@@ -260,7 +264,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     if (user?.email && !payload.impersonation) setOfflineAccount(user.email);
     else await clearOfflineData();
   }
-  if (safeRead && response.ok) await cacheRead(path, payload).catch(() => {});
+  if (safeRead && response.ok && !(payload.task as TaskDetail | undefined)?.participantOnly)
+    await cacheRead(path, payload).catch(() => {});
   return payload as T;
 }
 

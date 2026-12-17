@@ -9,8 +9,9 @@ import { SESSION_COOKIE, verifySession } from '../auth/session';
 import type { Env } from '../env';
 import { requireTasksSession } from '../identity/context';
 import { agileSchemaAvailable, issueKeyAssignmentStatements } from '../persistence/agile-schema';
-import { D1_PROJECT_ACCESS } from '../persistence/d1-task-backend';
+import { D1_PROJECT_ACCESS, singleTaskAccess } from '../persistence/d1-task-backend';
 import { publicOrigin } from '../runtime/identity-config';
+import { requesterStatements } from '../tasks/participants';
 import { sortKey } from '../tasks/service';
 
 type AppContext = Context<TaskAppEnv>;
@@ -323,6 +324,7 @@ export async function ingestPortalDesignRequest(context: AppContext) {
           changes,
           context.get('requestId') ?? crypto.randomUUID(),
         ),
+        ...(await requesterStatements(context, key, config.actor_user_id, payload.requester.email)),
       ]);
     } catch {
       // A competing source insert rolls the entire batch back. Never reinterpret an unrelated
@@ -366,10 +368,11 @@ export async function redirectPortalDesignRequest(context: AppContext) {
     .bind(sourceSystem, id)
     .first<{ task_key: string }>();
   if (task) {
+    const access = await singleTaskAccess(context.env.DB, identity.user.id);
     const accessible =
       await context.env.DB.prepare(`SELECT t.task_key FROM tasks t JOIN projects p ON p.id = t.project_id
-      WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${D1_PROJECT_ACCESS}`)
-        .bind(task.task_key, identity.user.id)
+      WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${access.sql}`)
+        .bind(task.task_key, ...access.bindings)
         .first<{ task_key: string }>();
     if (!accessible) return notFound();
     return context.redirect(`/tasks/${encodeURIComponent(accessible.task_key)}`, 302);

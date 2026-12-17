@@ -40,9 +40,11 @@ import {
   publicD1Comment as publicComment,
   publicD1Task as publicTask,
   type D1TaskRow as TaskRow,
+  taskAccessClause,
   taskAttachmentsAvailable,
   d1TaskColumns as taskColumns,
 } from '../persistence/d1-task-backend';
+import { participantsAvailable } from '../persistence/task-participants';
 import { planningWriteRequested, taskPlanningAvailable } from '../persistence/task-planning-schema';
 import type { SqlStatement } from '../platform/ports';
 import { publishInvalidation } from '../realtime/api';
@@ -80,18 +82,24 @@ function taskReadBackend(context: AppContext) {
   return new D1TaskReadBackend(context.env.DB);
 }
 
-async function accessibleTask(context: AppContext, userId: number, taskKey: string) {
+async function accessibleTask(
+  context: AppContext,
+  userId: number,
+  taskKey: string,
+  access = taskAccessClause(userId, false),
+) {
   return context.env.DB.prepare(
-    `SELECT t.id, t.task_key, t.title, t.assignee_user_id, t.created_by_user_id, t.version
+    `SELECT t.id, t.task_key, t.title, t.assignee_user_id, t.created_by_user_id, t.version, ${projectAccess} AS project_access
      FROM tasks t
      JOIN projects p ON p.id = t.project_id
      WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL
-       AND ${projectAccess}`,
+       AND ${access.sql}`,
   )
-    .bind(taskKey, userId)
+    .bind(userId, taskKey, ...access.bindings)
     .first<{
       id: number;
       task_key: string;
+      project_access: number;
       title: string;
       assignee_user_id: number | null;
       created_by_user_id: number;
@@ -99,19 +107,25 @@ async function accessibleTask(context: AppContext, userId: number, taskKey: stri
     }>();
 }
 
-async function taskAccessibleToUser(context: AppContext, taskId: number, userId: number) {
+async function taskAccessibleToUser(
+  context: AppContext,
+  taskId: number,
+  userId: number,
+  participants: boolean,
+) {
+  const clause = taskAccessClause(userId, participants);
   const access = await context.env.DB.prepare(
     `SELECT 1 AS allowed
      FROM tasks t JOIN projects p ON p.id = t.project_id
      WHERE t.id = ? AND t.archived_at IS NULL AND p.archived_at IS NULL
-       AND ${projectAccess}
+       AND ${clause.sql}
        AND EXISTS (
          SELECT 1 FROM effective_user_permissions notification_up
          WHERE notification_up.user_id = ?
            AND notification_up.permission_key IN ('tasks.view', 'tasks.personal', 'platform.admin')
        )`,
   )
-    .bind(taskId, userId, userId)
+    .bind(taskId, ...clause.bindings, userId)
     .first<{ allowed: number }>();
   return Boolean(access?.allowed);
 }
@@ -120,12 +134,13 @@ async function accessibleNotificationUserIds(
   context: AppContext,
   taskId: number,
   userIds: Array<number | null>,
+  participants: boolean,
 ) {
   const candidates = [...new Set(userIds.filter((userId): userId is number => Boolean(userId)))];
   const decisions = await Promise.all(
     candidates.map(async (userId) => ({
       userId,
-      allowed: await taskAccessibleToUser(context, taskId, userId),
+      allowed: await taskAccessibleToUser(context, taskId, userId, participants),
     })),
   );
   return decisions.filter((decision) => decision.allowed).map((decision) => decision.userId);
@@ -1507,15 +1522,32 @@ async function updateTaskFields(
 }
 
 export async function createComment(context: AppContext) {
-  const identity = await requireTasksSession(context, 'tasks.comment');
+  const commenter = await requireTasksSession(context, 'tasks.comment');
+  const identity = commenter ?? (await requireTasksSession(context));
   if (!identity) return context.json({ error: 'forbidden' }, 403);
-  const task = await accessibleTask(context, identity.user.id, context.req.param('taskKey') ?? '');
-  if (!task) return context.json({ error: 'not_found' }, 404);
+  const participants = await participantsAvailable(context.env.DB);
+  const access = taskAccessClause(identity.user.id, participants, Boolean(commenter));
+  const task = await accessibleTask(
+    context,
+    identity.user.id,
+    context.req.param('taskKey') ?? '',
+    access,
+  );
+  if (!task)
+    return commenter
+      ? context.json({ error: 'not_found' }, 404)
+      : context.json({ error: 'forbidden' }, 403);
   const input = await context.req.json<{ body?: unknown; mutationKey?: unknown }>();
   const body = typeof input.body === 'string' ? input.body.trim() : '';
   if (!body || body.length > 5000) return context.json({ error: 'invalid_comment' }, 400);
+  const deletableAuthor = commenter && task.project_access ? identity.user.id : null;
   const mentionCandidates = await mentionedUserIds(context.env, body);
-  const mentions = await accessibleNotificationUserIds(context, task.id, mentionCandidates);
+  const mentions = await accessibleNotificationUserIds(
+    context,
+    task.id,
+    mentionCandidates,
+    participants,
+  );
   if (
     input.mutationKey !== undefined &&
     (typeof input.mutationKey !== 'string' || !/^[a-zA-Z0-9-]{1,128}$/.test(input.mutationKey))
@@ -1533,7 +1565,7 @@ export async function createComment(context: AppContext) {
     : null;
   if (existing)
     return existing.body === body
-      ? context.json({ comment: publicComment(existing, identity.user.id) })
+      ? context.json({ comment: publicComment(existing, deletableAuthor) })
       : context.json({ error: 'conflict' }, 409);
   const requestId =
     context.get('requestId') ??
@@ -1554,11 +1586,21 @@ export async function createComment(context: AppContext) {
     taskVersion: task.version,
   }));
   const mentioned = new Set(mentions);
-  const followers = await accessibleNotificationUserIds(context, task.id, [
-    task.assignee_user_id,
-    task.created_by_user_id,
-  ]);
-  for (const userId of followers) {
+  const followers = await accessibleNotificationUserIds(
+    context,
+    task.id,
+    [task.assignee_user_id, task.created_by_user_id],
+    participants,
+  );
+  if (participants) {
+    const rows = await context.env.DB.prepare(
+      'SELECT user_id FROM active_task_participants WHERE task_id=?',
+    )
+      .bind(task.id)
+      .all<{ user_id: number }>();
+    followers.push(...rows.results.map((row) => row.user_id));
+  }
+  for (const userId of new Set(followers)) {
     if (!userId || userId === identity.user.id || mentioned.has(userId)) continue;
     notifications.push({
       userId,
@@ -1577,8 +1619,9 @@ export async function createComment(context: AppContext) {
   const statements: SqlStatement[] = [
     context.env.DB.prepare(
       `INSERT INTO task_comments (task_id, author_user_id, body, mutation_key)
-       VALUES (?, ?, ?, ?)`,
-    ).bind(task.id, identity.user.id, body, mutationKey),
+       SELECT t.id,?,?,? FROM tasks t JOIN projects p ON p.id=t.project_id
+       WHERE t.id=? AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${access.sql}`,
+    ).bind(identity.user.id, body, mutationKey, task.id, ...access.bindings),
     context.env.DB.prepare(
       `INSERT INTO task_events (task_id, actor_user_id, action, changes_json)
        SELECT ?, ?, 'commented', json_object('commentId', id)
@@ -1607,7 +1650,12 @@ export async function createComment(context: AppContext) {
     ),
   );
   for (const notification of notifications) {
-    const outbox = taskNotificationOutboxStatement(context.env, notification, requestId);
+    const outbox = taskNotificationOutboxStatement(
+      context.env,
+      notification,
+      requestId,
+      participants,
+    );
     if (outbox) statements.push(outbox);
   }
   let results: Awaited<ReturnType<typeof context.env.DB.batch>>;
@@ -1618,6 +1666,7 @@ export async function createComment(context: AppContext) {
     if (mapped) return context.json({ error: mapped.code }, mapped.status);
     throw error;
   }
+  if (results[0]?.meta.changes === 0) return context.json({ error: 'not_found' }, 404);
   if (results[0]?.meta.changes !== 1 || results[1]?.meta.changes !== 1) {
     return context.json({ error: 'comment_creation_failed' }, 500);
   }
@@ -1636,7 +1685,7 @@ export async function createComment(context: AppContext) {
   }
   return createdComment
     ? context.json(
-        { comment: { ...publicComment(createdComment, identity.user.id), mentions } },
+        { comment: { ...publicComment(createdComment, deletableAuthor), mentions } },
         201,
       )
     : context.json({ error: 'comment_creation_failed' }, 500);

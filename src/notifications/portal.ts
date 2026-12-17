@@ -1,6 +1,7 @@
 import { tenantProfile } from '../../shared/tenant-profile';
 import { tenantExtensions } from '../../shared/tenant-profile-support';
 import type { Env } from '../env';
+import { participantAccess, participantsAvailable } from '../persistence/task-participants';
 
 const encoder = new TextEncoder();
 
@@ -120,6 +121,7 @@ export async function deliverTaskAlertOutboxEvent(env: Env, event: TaskAlertOutb
 
 export async function retryTaskAlertOutbox(env: Env) {
   if (!taskAlertPublisherConfigured(env)) return { attempted: 0 };
+  const participants = await participantsAvailable(env.DB);
   await env.DB.prepare(
     `UPDATE notification_outbox
      SET status = 'pending', last_error = 'processing_timeout',
@@ -160,6 +162,7 @@ export async function retryTaskAlertOutbox(env: Env) {
                  p.visibility = 'workspace'
                  OR wm.role IN ('owner','admin')
                  OR pm.user_id IS NOT NULL
+             ${participants ? `OR (notification_outbox.kind IN ('comment','mention') AND ${participantAccess('u.id')})` : ''}
                  OR EXISTS (
                    SELECT 1 FROM effective_user_permissions manage_up
                    WHERE manage_up.user_id = u.id AND manage_up.permission_key = 'tasks.manage'
@@ -197,6 +200,7 @@ export async function retryTaskAlertOutbox(env: Env) {
              p.visibility = 'workspace'
              OR wm.role IN ('owner','admin')
              OR pm.user_id IS NOT NULL
+             ${participants ? `OR (o.kind IN ('comment','mention') AND ${participantAccess('u.id')})` : ''}
              OR EXISTS (
                SELECT 1 FROM effective_user_permissions manage_up
                WHERE manage_up.user_id = u.id AND manage_up.permission_key = 'tasks.manage'

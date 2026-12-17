@@ -1654,6 +1654,35 @@ input[type="date"]::-webkit-datetime-edit {
   border-top: 1px solid var(--border);
 }
 
+.task-participant {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+}
+.task-participant > span:not(.avatar),
+.task-participant select {
+  min-width: 0;
+  flex: 1;
+}
+.task-participant small {
+  display: block;
+}
+.participant-search {
+  width: 100%;
+  box-sizing: border-box;
+}
+.participant-search,
+.task-participant select {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  padding: 6px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+}
+
 .detail-section h2 {
   display: flex;
   margin: 0 0 var(--space-2);

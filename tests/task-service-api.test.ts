@@ -105,6 +105,7 @@ function writeBackend(
   const readBackend = backend();
   return {
     ...readBackend,
+    resolveProjectTaskReference: readBackend.resolveTaskReference,
     capabilities: { ...readBackend.capabilities, ...capabilityOverrides },
     async createTask(input, context) {
       callbacks.onCreate?.(input, context);
@@ -499,6 +500,43 @@ describe('versioned task-service API', () => {
     expect(await response.json()).toEqual({ error: 'unsupported_feature', feature: 'effort' });
     expect(createCalls).toBe(0);
   });
+
+  it.each(['participant', 'missing resolver'])(
+    'denies portable writes for %s even when the read resolver succeeds',
+    async (scenario) => {
+      const onUpdate = vi.fn();
+      const onComment = vi.fn();
+      const writable = writeBackend({ onUpdate, onComment });
+      if (scenario === 'participant') {
+        writable.resolveProjectTaskReference = async () => ({ outcome: 'not-found' });
+      } else {
+        delete writable.resolveProjectTaskReference;
+      }
+      const api = createTaskServiceApi({
+        resolveIdentity: async () => writerIdentity,
+        createTaskReadBackend: () => writable,
+        createTaskBackend: () => writable,
+      });
+      expect((await api.request('/tasks/42', {}, fakeEnv)).status).toBe(200);
+      for (const [method, path, body] of [
+        ['PATCH', '/tasks/42', { status: 'done' }],
+        ['POST', '/tasks/42/comments', { body: 'Denied' }],
+      ] as const) {
+        const response = await api.request(
+          path,
+          {
+            method,
+            headers: { 'idempotency-key': 'denied-write', 'x-task-revision': '9' },
+            body: JSON.stringify(body),
+          },
+          fakeEnv,
+        );
+        expect(response.status).toBe(404);
+      }
+      expect(onUpdate).not.toHaveBeenCalled();
+      expect(onComment).not.toHaveBeenCalled();
+    },
+  );
 
   it('requires opaque revision and idempotency evidence for updates and comments', async () => {
     const observations: Array<Record<string, unknown>> = [];

@@ -1,9 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { tenantProfile } from '../../shared/tenant-profile';
 import { app } from '../../src/app';
 import { signSession } from '../../src/auth/session';
 import type { Env } from '../../src/env';
 import { MCP_GATEWAY_HEADER } from '../../src/mcp/auth';
+import * as notifications from '../../src/notifications/email';
+import { D1TaskReadBackend } from '../../src/persistence/d1-task-backend';
 import type { SqlDatabase } from '../../src/platform/ports';
 
 const legacy = tenantProfile.tasks.apiMode === 'legacy';
@@ -633,6 +635,234 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
       });
       expect([200, 201]).toContain(comment.status);
     });
+
+    it('limits a participant to one conversation and revokes the grant immediately', async () => {
+      const run = (sql: string, ...params: unknown[]) =>
+        env.DB.prepare(sql)
+          .bind(...params)
+          .run();
+      const email = 'participant@example.test';
+      await run("INSERT INTO users(email,first_name) VALUES (?,'Participant')", email);
+      const user = await env.DB.prepare('SELECT id,email FROM users WHERE email=?')
+        .bind(email)
+        .first<{ id: number; email: string }>();
+      if (!user) throw new Error('Missing user');
+      await run(
+        "DELETE FROM user_permissions WHERE user_id=? AND permission_key='tasks.comment'",
+        user.id,
+      );
+      await run(
+        "INSERT INTO workspace_members(workspace_id,user_id,role) SELECT id,?,'member' FROM workspaces WHERE workspace_key=?",
+        user.id,
+        tenantProfile.workspaceKey,
+      );
+      await run(
+        "INSERT INTO user_permissions(user_id,permission_key) VALUES (?,'tasks.view')",
+        user.id,
+      );
+      await run(
+        "INSERT INTO projects(workspace_id,project_key,name,visibility) SELECT id,'RESTRICTED','Restricted','private' FROM workspaces WHERE workspace_key=?",
+        tenantProfile.workspaceKey,
+      );
+      const owner = tenantProfile.identity.initialAdminEmail || 'admin@example.org';
+      for (const key of ['DISCUSSION', 'SIBLING'])
+        await run(
+          `INSERT INTO tasks(task_key,seq,title,sort_key,workspace_id,project_id,created_by_user_id,assignee_user_id)
+        SELECT ?, (SELECT COALESCE(MAX(seq),0)+1 FROM tasks), ?, ?,p.workspace_id,p.id,u.id,u.id FROM projects p JOIN users u ON u.email=? WHERE p.project_key='RESTRICTED'`,
+          key,
+          key,
+          key,
+          owner,
+        );
+      await run(
+        "UPDATE tasks SET parent_task_id=(SELECT id FROM tasks WHERE task_key='DISCUSSION'),issue_type='subtask' WHERE task_key='SIBLING'",
+      );
+      await run(`UPDATE tasks SET source_content_json='{"private":"import-only"}',
+        source_metadata_json='{"taskTypes":["internal-only"]}' WHERE task_key='DISCUSSION'`);
+      const prefix = tenantProfile.security.cookiePrefix;
+      const participantCookie = `${prefix}_session=${await signSession(env, user, ['tasks.view'])}; ${prefix}_csrf=${CSRF}`;
+      const pending: Promise<unknown>[] = [];
+      const send = async (path: string, method = 'GET', body?: object, asOwner = false) => {
+        const response = await app.request(
+          ORIGIN + path,
+          {
+            method,
+            headers: headers({ Cookie: asOwner ? cookie : participantCookie }),
+            ...(body ? { body: JSON.stringify(body) } : {}),
+          },
+          env,
+          {
+            waitUntil(promise) {
+              pending.push(promise);
+            },
+            passThroughOnException() {},
+            props: {},
+          },
+        );
+        await Promise.all(pending.splice(0));
+        return response;
+      };
+      const path = '/api/tasks/DISCUSSION';
+      const grant = `${path}/participants/${user.id}`;
+      const edit = (method: string) => send(grant, method, undefined, true);
+      expect((await send(path)).status).toBe(404);
+      expect(
+        await (await send(`${path}/participant-candidates`, 'GET', undefined, true)).text(),
+      ).toContain(email);
+      const candidates = (q: string) =>
+        send(`${path}/participant-candidates?q=${encodeURIComponent(q)}`, 'GET', undefined, true);
+      expect((await candidates(' p ')).status).toBe(400);
+      expect(await (await candidates('IPANT@')).text()).toContain(email);
+      expect(await (await candidates('%_')).json()).toEqual({ candidates: [] });
+      await run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<51)
+        INSERT INTO users(email,first_name) SELECT 'lookup'||i||'@example.test','Searchable' FROM n`);
+      await run(
+        `INSERT INTO workspace_members(workspace_id,user_id)
+        SELECT w.id,u.id FROM workspaces w JOIN users u ON u.first_name='Searchable' WHERE w.workspace_key=?`,
+        tenantProfile.workspaceKey,
+      );
+      await run(
+        "INSERT INTO user_permissions(user_id,permission_key) SELECT id,'tasks.view' FROM users WHERE first_name='Searchable'",
+      );
+      const matches = (await (await candidates('ARCHAB')).json()) as { candidates: unknown[] };
+      expect(matches.candidates).toHaveLength(50);
+      expect((await edit('PUT')).status).toBe(204);
+      expect((await edit('PUT')).status).toBe(204);
+      const reader = new D1TaskReadBackend(env.DB);
+      const access = {
+        identity: {
+          principal: { reference: `user:${user.id}`, name: 'Participant', kind: 'human', email },
+          permissions: ['tasks.view'],
+        },
+      } as const;
+      expect((await reader.resolveTaskReference('DISCUSSION', access)).outcome).toBe('resolved');
+      expect((await reader.resolveProjectTaskReference('DISCUSSION', access)).outcome).toBe(
+        'not-found',
+      );
+      expect(await (await send(path, 'GET', undefined, true)).text()).toContain('import-only');
+      const detail = await (await send(path)).json();
+      expect(detail).not.toHaveProperty('task.content');
+      expect(JSON.stringify(detail)).not.toMatch(/import-only|internal-only/);
+      expect(detail).toMatchObject({
+        task: {
+          canEdit: false,
+          canComment: true,
+          subtasks: [],
+          participants: [{ email }],
+          activity: [{ action: 'participant_added' }],
+        },
+      });
+      expect(JSON.stringify(detail)).not.toContain('SIBLING');
+      expect((await send('/api/tasks/SIBLING')).status).toBe(404);
+      expect((await send('/api/tasks/SIBLING/comments', 'POST', { body: 'Denied' })).status).toBe(
+        403,
+      );
+      expect(await (await send('/api/projects')).text()).not.toContain('RESTRICTED');
+      expect(await (await send('/api/tasks?view=all')).text()).not.toContain('RESTRICTED');
+      expect((await send(path, 'PATCH', { title: 'No' })).status).toBe(403);
+      expect((await send(`${path}/attachments`, 'POST', {})).status).toBe(404);
+      expect((await send(grant, 'PUT')).status).toBe(404);
+      expect((await send(grant, 'DELETE')).status).toBe(404);
+      expect((await send(`${path}/participant-candidates`)).status).toBe(404);
+      const spy = vi.spyOn(notifications, 'sendUserNotification');
+      try {
+        for (const [body, asOwner] of [
+          [`@${owner.split('@')[0]} first`, false],
+          ['@participant second', true],
+          ['third', true],
+        ] as const) {
+          expect((await send(`${path}/comments`, 'POST', { body }, asOwner)).status).toBe(201);
+        }
+        expect(spy.mock.calls.map(([, n]) => [n.kind, n.userId === user.id])).toEqual([
+          ['mention', false],
+          ['mention', true],
+          ['comment', true],
+        ]);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(
+        await notifications.canReceiveNotification(env, user.id, 'task', 'DISCUSSION', 'comment'),
+      ).toBe(true);
+      expect(
+        await notifications.canReceiveNotification(env, user.id, 'task', 'DISCUSSION', 'mention'),
+      ).toBe(true);
+      expect(
+        await notifications.canReceiveNotification(env, user.id, 'task', 'DISCUSSION', 'deadline'),
+      ).toBe(false);
+      const portable = '/api/task-service/v1/tasks/DISCUSSION?comments=true&history=true';
+      const read = await send(portable);
+      expect(read.status).toBe(200);
+      const data = await read.text();
+      expect(data).toContain('third');
+      expect(data).not.toMatch(/SIBLING|import-only|internal-only/);
+      const other = await env.DB.prepare(
+        "SELECT id FROM task_comments WHERE body='third' AND author_user_id<>?",
+      )
+        .bind(user.id)
+        .first<{ id: number }>();
+      expect(other).toBeTruthy();
+      await run(
+        "INSERT INTO user_permissions(user_id,permission_key) VALUES (?,'tasks.comment')",
+        user.id,
+      );
+      expect((await send(`${path}/comments/${other?.id}`, 'DELETE')).status).toBe(404);
+      await run(
+        "DELETE FROM user_permissions WHERE user_id=? AND permission_key='tasks.view'",
+        user.id,
+      );
+      expect((await send(path)).ok).toBe(false);
+      expect(
+        await notifications.canReceiveNotification(env, user.id, 'task', 'DISCUSSION', 'comment'),
+      ).toBe(false);
+      await run(
+        "INSERT INTO user_permissions(user_id,permission_key) VALUES (?,'tasks.view')",
+        user.id,
+      );
+      expect((await edit('DELETE')).status).toBe(204);
+      expect((await send(path)).status).toBe(404);
+      expect((await send(portable)).status).toBe(404);
+      expect((await send(`${path}/comments`, 'POST', { body: 'denied' })).ok).toBe(false);
+      expect(
+        await notifications.canReceiveNotification(env, user.id, 'task', 'DISCUSSION', 'mention'),
+      ).toBe(false);
+      expect(
+        (
+          await env.DB.prepare(
+            "SELECT action FROM audit_events WHERE entity_key='DISCUSSION' ORDER BY id",
+          ).all()
+        ).results,
+      ).toEqual([{ action: 'task.participant_added' }, { action: 'task.participant_removed' }]);
+      await run(
+        "INSERT INTO projects(workspace_id,project_key,name,visibility) SELECT id,'DESTINATION','Destination','private' FROM workspaces WHERE workspace_key=?",
+        tenantProfile.workspaceKey,
+      );
+      const sibling = '/api/tasks/SIBLING';
+      expect(
+        (await send(`${sibling}/participants/${user.id}`, 'PUT', undefined, true)).status,
+      ).toBe(204);
+      expect((await send(sibling)).status).toBe(200);
+      expect((await send(sibling, 'PATCH', { title: 'Still shared' }, true)).status).toBe(200);
+      expect((await send(sibling)).status).toBe(200);
+      expect(
+        (
+          await send(
+            sibling,
+            'PATCH',
+            { projectKey: 'DESTINATION', parentTaskKey: null, issueType: 'task' },
+            true,
+          )
+        ).status,
+      ).toBe(200);
+      expect((await send(sibling)).status).toBe(404);
+      expect(
+        await env.DB.prepare(
+          "SELECT changes_json FROM audit_events WHERE entity_key='SIBLING' AND action='task.participant_removed'",
+        ).first(),
+      ).toEqual({
+        changes_json: JSON.stringify({ userId: user.id, reason: 'project_changed' }),
+      });
+    }, 90_000);
 
     it.runIf(tenantProfile.capabilities.portalSupport)(
       'records a new portal support ticket once, with history and audit',

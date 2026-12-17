@@ -241,6 +241,8 @@ export type TaskSummary = {
 };
 
 export type TaskDetail = TaskSummary & {
+  participantOnly?: boolean;
+  participants?: (Assignee & { id: number; active: number })[];
   portableMemberships?: readonly TaskSprintMembership[];
   subtasks?: TaskSummary[];
   epicIssues?: TaskSummary[];

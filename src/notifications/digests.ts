@@ -1,4 +1,5 @@
 import type { Env } from '../env';
+import { participantsAvailable } from '../persistence/task-participants';
 import { type DigestFrequency, mapEmailBatch } from './delivery';
 import {
   eventUrl,
@@ -38,8 +39,20 @@ export async function prepareDigestDetails(
     LEFT JOIN user_notification_preferences n ON n.user_id = u.id
     WHERE u.id = ? AND u.status = 'active'`).bind(userId),
   ];
+  const participants =
+    references.some(
+      (item) => item.entity_type === 'task' && (item.kind === 'comment' || item.kind === 'mention'),
+    ) && (await participantsAvailable(env.DB));
   for (const item of references) {
-    statements.push(notificationAccessStatement(env, userId, item.entity_type, item.entity_key));
+    statements.push(
+      notificationAccessStatement(
+        env,
+        userId,
+        item.entity_type,
+        item.entity_key,
+        participants && (item.kind === 'comment' || item.kind === 'mention'),
+      ),
+    );
     statements.push(
       item.entity_type === 'task'
         ? env.DB.prepare(`SELECT t.title, p.name AS context, t.task_key AS target FROM tasks t

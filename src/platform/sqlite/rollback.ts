@@ -18,6 +18,7 @@ const featureMigrations = [
   '0032_calendar_feeds_and_webhooks.sql',
   '0033_portal_event_work_intents.sql',
   '0034_jira_projects_sprints_issues.sql',
+  '0035_task_participants.sql',
 ];
 
 /** Offline rollback only. The complete pre-rollback database is retained in a required backup. */
@@ -31,7 +32,7 @@ export function rollbackTo110(
     throw new Error('Apply all migrations before rollback');
   const added = migrations.filter((m) => m.name >= '0021_').map((m) => m.name);
   if (JSON.stringify(added) !== JSON.stringify(featureMigrations)) {
-    throw new Error('Rollback supports only the bundled migration set through 0034');
+    throw new Error('Rollback supports only the bundled migration set through 0035');
   }
   // VACUUM INTO creates a consistent, complete snapshot and refuses an existing nonempty file.
   // Do this before any destructive statement; all writers/schedulers must already be stopped.
@@ -44,7 +45,11 @@ export function rollbackTo110(
   }
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.exec(`DROP TRIGGER tasks_agile_update;
+    db.exec(`DROP TRIGGER tasks_revoke_participants_on_move;
+      DROP VIEW active_task_participants;
+      DROP VIEW task_participant_candidates;
+      DROP TABLE task_participants;
+      DROP TRIGGER tasks_agile_update;
       DROP TRIGGER tasks_agile_insert;
       DROP TRIGGER sprints_state_machine_update;
       DROP TRIGGER sprints_shared_project_insert;

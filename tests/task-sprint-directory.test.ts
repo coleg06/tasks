@@ -102,7 +102,7 @@ it('forwards the complete sprint replacement with its observed revision and repo
     resolveIdentity,
     createTaskBackend: vi.fn().mockReturnValue({
       capabilities,
-      resolveTaskReference: async () => ({ outcome: 'resolved', reference }),
+      resolveProjectTaskReference: async () => ({ outcome: 'resolved', reference }),
       updateTask,
     }),
   });
