@@ -12,6 +12,7 @@ import { sha256Hex } from '../mobile/assertion';
 import { agileSchemaAvailable, issueKeyAssignmentStatements } from '../persistence/agile-schema';
 import { D1_PROJECT_ACCESS, singleTaskAccess } from '../persistence/d1-task-backend';
 import { publicOrigin } from '../runtime/identity-config';
+import { requesterStatements } from '../tasks/participants';
 import { sortKey } from '../tasks/service';
 
 type AppContext = Context<TaskAppEnv>;
@@ -43,6 +44,12 @@ export const portalApprovalRequestSchema = z
     portal_url: z.string().max(2048).url(),
     assignee_email: z.email().max(320).optional(),
     assigneeEmail: z.email().max(320).optional(),
+    work_item: z
+      .strictObject({
+        requester_email: z.email().max(320),
+        description_lines: z.array(z.string().max(500)).max(40),
+      })
+      .optional(),
     projectKey: z
       .string()
       .regex(/^[A-Z][A-Z0-9_-]{0,39}$/)
@@ -317,6 +324,8 @@ export async function ingestPortalApprovalRequest(context: AppContext) {
   )
     return context.json({ error: 'invalid_approval_request' }, 400);
   const payload = parsed.data;
+  if (payload.work_item && payload.status !== 'approved')
+    return context.json({ error: 'work_item_requires_approved' }, 422);
   const projectKey = payload.projectKey ?? settings()?.projectKey;
   if (![settings()?.projectKey, ...(settings()?.allowedProjectKeys ?? [])].includes(projectKey))
     return context.json({ error: 'project_not_allowed' }, 400);
@@ -332,7 +341,9 @@ export async function ingestPortalApprovalRequest(context: AppContext) {
     if (!config) return context.json({ error: 'integration_dependency_unavailable' }, 503);
     const key = `APPROVAL-${payload.approval_id}`;
     const timestamp = new Date().toISOString();
-    const status = nativeStatus(payload.status);
+    const status = payload.work_item ? 'not_started' : nativeStatus(payload.status);
+    // Keep the mode across deliveries without copying requester emails into task metadata.
+    const metadata = payload.work_item ? { ...payload, work_item: true } : payload;
     const changes = JSON.stringify({
       source: sourceSystem,
       approvalId: payload.approval_id,
@@ -353,6 +364,7 @@ export async function ingestPortalApprovalRequest(context: AppContext) {
             `Form: ${payload.form_slug}`,
             `Submitted at: ${payload.submitted_at}`,
             ...payload.summary_lines,
+            ...(payload.work_item?.description_lines ?? []),
             `Portal: ${payload.portal_url}`,
           ].join('\n\n'),
           status,
@@ -364,7 +376,7 @@ export async function ingestPortalApprovalRequest(context: AppContext) {
           payload.portal_url,
           payload.submitted_at,
           payload.submitted_at,
-          JSON.stringify({ portalApprovalRequest: { ...payload, payloadHash: hash } }),
+          JSON.stringify({ portalApprovalRequest: { ...metadata, payloadHash: hash } }),
           config.workspace_id,
           config.project_id,
           timestamp,
@@ -385,6 +397,14 @@ export async function ingestPortalApprovalRequest(context: AppContext) {
           changes,
           auth.requestId,
         ),
+        ...(payload.work_item
+          ? await requesterStatements(
+              context,
+              key,
+              config.actor_user_id,
+              payload.work_item.requester_email,
+            )
+          : []),
       ]);
     } catch {
       const competing = await receipt(context, payload.approval_id);
@@ -411,7 +431,9 @@ export async function mirrorPortalApprovalEvent(context: AppContext) {
   const hash = await sha256Hex(JSON.stringify({ approvalId, ...payload }));
   try {
     const task =
-      await context.env.DB.prepare(`SELECT t.id, t.task_key, t.priority, t.due_date, p.project_key FROM tasks t
+      await context.env.DB.prepare(`SELECT t.id, t.task_key, t.priority, t.due_date, p.project_key,
+      json_extract(t.source_metadata_json, '$.portalApprovalRequest.work_item') AS work_item
+      FROM tasks t
       JOIN projects p ON p.id = t.project_id WHERE t.source_system = ? AND t.source_id = ? AND t.archived_at IS NULL`)
         .bind(sourceSystem, approvalId)
         .first<{
@@ -420,6 +442,7 @@ export async function mirrorPortalApprovalEvent(context: AppContext) {
           priority: string | null;
           due_date: string | null;
           project_key: string;
+          work_item: number | null;
         }>();
     if (!task) return context.json({ error: 'not_found' }, 404);
     const config = await actorDependency(context.env, task.project_key);
@@ -440,14 +463,6 @@ export async function mirrorPortalApprovalEvent(context: AppContext) {
     const existing = await replay();
     if (existing) return existing;
     const timestamp = new Date().toISOString();
-    const status = nativeStatus(payload.status);
-    const changes = JSON.stringify({
-      source: sourceSystem,
-      eventId: payload.event_id,
-      type: payload.type,
-      status,
-      actorName: payload.actor_name,
-    });
     const statements = [
       context.env.DB.prepare(`INSERT INTO mobile_idempotency_keys
         (user_id, scope, idempotency_key, request_hash, status, response_status, response_body, expires_at)
@@ -456,32 +471,44 @@ export async function mirrorPortalApprovalEvent(context: AppContext) {
         mutationKey,
         hash,
       ),
-      context.env.DB.prepare(`UPDATE tasks SET status = ?, completed_at = CASE WHEN ? = 'done' THEN COALESCE(completed_at, ?) ELSE NULL END,
-        sort_key = ?, version = version + 1, updated_at = ? WHERE id = ?`).bind(
-        status,
-        status,
-        timestamp,
-        sortKey(status, task.priority, task.due_date, task.task_key),
-        timestamp,
-        task.id,
-      ),
-      context.env.DB.prepare(
-        `INSERT INTO task_events (task_id, actor_user_id, action, changes_json) VALUES (?, ?, 'updated', ?)`,
-      ).bind(task.id, config.actor_user_id, changes),
-      context.env.DB.prepare(`INSERT INTO audit_events (actor_user_id, entity_type, entity_key, action, changes_json, request_id)
-        VALUES (?, 'task', ?, 'task.updated', ?, ?)`).bind(
-        config.actor_user_id,
-        task.task_key,
-        changes,
-        auth.requestId,
-      ),
     ];
-    if (payload.comment) {
+    if (!task.work_item) {
+      const status = nativeStatus(payload.status);
+      const changes = JSON.stringify({
+        source: sourceSystem,
+        eventId: payload.event_id,
+        type: payload.type,
+        status,
+        actorName: payload.actor_name,
+      });
+      statements.push(
+        context.env.DB.prepare(`UPDATE tasks SET status = ?, completed_at = CASE WHEN ? = 'done' THEN COALESCE(completed_at, ?) ELSE NULL END,
+        sort_key = ?, version = version + 1, updated_at = ? WHERE id = ?`).bind(
+          status,
+          status,
+          timestamp,
+          sortKey(status, task.priority, task.due_date, task.task_key),
+          timestamp,
+          task.id,
+        ),
+        context.env.DB.prepare(
+          `INSERT INTO task_events (task_id, actor_user_id, action, changes_json) VALUES (?, ?, 'updated', ?)`,
+        ).bind(task.id, config.actor_user_id, changes),
+        context.env.DB.prepare(`INSERT INTO audit_events (actor_user_id, entity_type, entity_key, action, changes_json, request_id)
+        VALUES (?, 'task', ?, 'task.updated', ?, ?)`).bind(
+          config.actor_user_id,
+          task.task_key,
+          changes,
+          auth.requestId,
+        ),
+      );
+    }
+    if (payload.comment || (task.work_item && payload.type !== 'approval.comment.added.v1')) {
       const label =
         payload.type === 'approval.comment.added.v1'
           ? 'Commented'
           : (payload.type.split('.')[2] ?? 'updated').replaceAll('_', ' ');
-      const body = `${label.charAt(0).toUpperCase()}${label.slice(1)} by ${payload.actor_name} in Portal: ${payload.comment}`;
+      const body = `${label.charAt(0).toUpperCase()}${label.slice(1)} by ${payload.actor_name} in Portal${payload.comment ? `: ${payload.comment}` : ''}`;
       statements.push(
         context.env.DB.prepare(
           `INSERT INTO task_comments (task_id, author_user_id, body, mutation_key) VALUES (?, ?, ?, ?)`,
@@ -499,6 +526,7 @@ export async function mirrorPortalApprovalEvent(context: AppContext) {
             taskKey: task.task_key,
             source: sourceSystem,
             eventId: payload.event_id,
+            ...(task.work_item ? { type: payload.type, approvalStatus: payload.status } : {}),
           }),
           auth.requestId,
           mutationKey,

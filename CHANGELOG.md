@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.17.0
+
+- Portal approvals can create a work item after approval. It starts at `not_started`, includes the submitted details and adds an eligible requester as a participant. Later approval events appear as comments and leave task progress unchanged.
+- Requests without `work_item` continue to mirror approval status.
+
 ## 1.16.0
 
 - Share one task in a shared project with eligible workspace members. Participants can open the task, read its history, comment, exchange mentions and follow comments without gaining project access.

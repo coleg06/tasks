@@ -704,3 +704,168 @@ describe('approval redirect access control', () => {
     expect((await app.request(url, { headers: { Cookie: memberCookie } }, env)).status).toBe(404);
   });
 });
+
+describe('approval work items', () => {
+  const work_item = {
+    requester_email: 'requester@example.org',
+    description_lines: ['Room: Hall', 'Seats: 40'],
+  };
+  const work = { ...payload, form_slug: 'setup', status: 'approved', work_item };
+
+  it('creates unstarted work and grants only task access once, even on replay after removal', async () => {
+    const requester = await user(work_item.requester_email);
+    expect((await request(work)).status).toBe(201);
+    expect(await db.prepare('SELECT status, completed_at, description FROM tasks').first()).toEqual(
+      {
+        status: 'not_started',
+        completed_at: null,
+        description: expect.stringContaining(
+          [
+            ...payload.summary_lines,
+            ...work_item.description_lines,
+            `Portal: ${payload.portal_url}`,
+          ].join('\n\n'),
+        ),
+      },
+    );
+    expect(await db.prepare('SELECT user_id FROM task_participants').first()).toEqual({
+      user_id: requester.id,
+    });
+    expect(
+      await db
+        .prepare(
+          'SELECT 1 FROM project_members pm JOIN tasks t ON t.project_id=pm.project_id WHERE pm.user_id=?',
+        )
+        .bind(requester.id)
+        .first(),
+    ).toBeNull();
+    const open = async () =>
+      app.request(
+        `${origin}/r/portal-approval-request/${id}`,
+        {
+          headers: { Cookie: await cookie(requester.email) },
+        },
+        env,
+      );
+    expect((await open()).headers.get('Location')).toBe(`/tasks/APPROVAL-${id}`);
+    await db.prepare('DELETE FROM task_participants').run();
+    expect((await request(work)).status).toBe(200);
+    expect((await open()).status).toBe(404);
+    expect(await count('tasks')).toBe(1);
+    expect(await count('task_participants')).toBe(0);
+    expect(await count("audit_events WHERE action='task.participant_added'")).toBe(1);
+    expect(
+      (await request({ ...work, work_item: { ...work_item, description_lines: [] } })).status,
+    ).toBe(409);
+  });
+
+  it('records an ineligible requester only in the audit log', async () => {
+    const requester = await user(work_item.requester_email);
+    await db.prepare("UPDATE users SET status='disabled' WHERE id=?").bind(requester.id).run();
+    expect((await request(work)).status).toBe(201);
+    expect(await count('task_participants')).toBe(0);
+    expect(await count('task_events')).toBe(1);
+    expect(await count("audit_events WHERE action='task.participant_skipped'")).toBe(1);
+    expect(JSON.stringify(await db.prepare('SELECT * FROM tasks').first())).not.toContain(
+      requester.email,
+    );
+  });
+
+  it('requires approval and a strictly bounded work item', async () => {
+    for (const status of ['submitted', 'changes_requested', 'denied', 'withdrawn']) {
+      const response = await request({ ...work, status });
+      expect(response.status).toBe(422);
+      expect(await response.json()).toEqual({ error: 'work_item_requires_approved' });
+    }
+    for (const patch of [
+      { requester_email: 'invalid' },
+      { description_lines: Array(41).fill('x') },
+      { description_lines: ['x'.repeat(501)] },
+      { unknown: true },
+    ]) {
+      expect((await request({ ...work, work_item: { ...work_item, ...patch } })).status).toBe(400);
+    }
+    expect(await count('tasks')).toBe(0);
+    const lines = ['x'.repeat(500), ...Array(39).fill('x')];
+    expect(
+      (await request({ ...work, work_item: { ...work_item, description_lines: lines } })).status,
+    ).toBe(201);
+  });
+
+  it('checks project allowlisting and assignment on the selected project', async () => {
+    const routed = { ...work, projectKey: 'OTHER', assignee_email: 'editor@example.org' };
+    const response = await request(routed);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'project_not_allowed' });
+    vi.mocked(profileSupport.tenantExtensions).mockReturnValue({
+      ...originalExtensions,
+      integrations: {
+        ...originalExtensions.integrations,
+        portalApproval: { ...config, allowedProjectKeys: ['OTHER'] },
+      },
+    });
+    await db
+      .prepare(
+        "INSERT INTO projects (project_key,name,workspace_id,visibility) SELECT 'OTHER','Other',id,'private' FROM workspaces WHERE workspace_key=?",
+      )
+      .bind(tenantProfile.workspaceKey)
+      .run();
+    await member(config.actorEmail, 'editor', 'OTHER');
+    expect((await request(routed)).status).toBe(503);
+    const editor = await member(routed.assignee_email, 'editor', 'OTHER');
+    expect((await request(routed)).status).toBe(201);
+    expect(await db.prepare('SELECT assignee_user_id FROM tasks').first()).toEqual({
+      assignee_user_id: editor.id,
+    });
+  });
+
+  it('mirrors status events and comments once without touching human progress', async () => {
+    expect((await request(work)).status).toBe(201);
+    await db.prepare("UPDATE tasks SET status='in_progress'").run();
+    const task = () => db.prepare('SELECT * FROM tasks').first();
+    const before = await task();
+    for (const [type, status, comment, expected] of [
+      [
+        'approval.request.denied.v1',
+        'denied',
+        'Changed plans',
+        'Denied by Test Approver in Portal: Changed plans',
+      ],
+      [
+        'approval.request.withdrawn.v1',
+        'withdrawn',
+        undefined,
+        'Withdrawn by Test Approver in Portal',
+      ],
+      ['approval.request.reopened.v1', 'submitted', '', 'Reopened by Test Approver in Portal'],
+      [
+        'approval.comment.added.v1',
+        'approved',
+        'Thanks',
+        'Commented by Test Approver in Portal: Thanks',
+      ],
+    ] as const) {
+      const update = { ...event, event_id: crypto.randomUUID(), type, status, comment };
+      expect(await (await sendEvent(update)).json()).toEqual({ ok: true, replayed: false });
+      expect(await (await sendEvent(update)).json()).toEqual({ ok: true, replayed: true });
+      expect(await task()).toEqual(before);
+      expect(
+        await db
+          .prepare('SELECT body FROM task_comments WHERE mutation_key=?')
+          .bind(`portal-approval:${update.event_id}`)
+          .first(),
+      ).toEqual({ body: expected });
+      expect(
+        await db
+          .prepare(
+            "SELECT changes_json FROM audit_events WHERE action='comment.created' AND json_extract(changes_json,'$.eventId')=?",
+          )
+          .bind(update.event_id)
+          .first(),
+      ).toMatchObject({ changes_json: expect.stringContaining(type) });
+    }
+    expect(await count('task_comments')).toBe(4);
+    expect(await count("audit_events WHERE action='comment.created'")).toBe(4);
+    expect(await count("task_events WHERE action='updated'")).toBe(0);
+  });
+});

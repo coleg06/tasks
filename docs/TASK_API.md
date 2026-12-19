@@ -94,9 +94,9 @@ comment deletion. Participant-only reads omit raw source metadata and content. M
 another project removes all participant grants and records each removal in the audit log.
 Removing a participant leaves any independent project access intact.
 
-Only new portal design requests automatically add the requester, matching an eligible workspace
-member by email. A skipped match is recorded only in the audit log. Replaying a request does
-not restore a removed grant.
+New portal design requests and approval work items automatically add the requester when their
+email matches an eligible workspace member. A skipped match is recorded only in the audit log.
+Replaying a request does not restore a removed grant.
 
 A request body of more than 1 MiB (50 MiB plus form overhead for an asset upload) is refused with 413
 before it is read, and a body that is not valid JSON answers 400 `invalid_json`.
@@ -344,3 +344,23 @@ again. This slice stores registrations only: direct Web Push/APNs delivery and p
 browser service worker or application server key are not enabled. The preferences control can
 register an existing browser push subscription or revoke a stored device. No endpoint is fetched;
 a future delivery implementation must also enforce DNS/address and redirect restrictions at send time.
+
+## Optional portal approval integration
+
+When the tenant enables `portalApproval`, a signed `POST /api/integrations/portal/approval-requests`
+can include a `work_item` object. Both fields are required inside it.
+
+| Field | Accepted value |
+| --- | --- |
+| `requester_email` | Email address of up to 320 characters, used to match a task participant |
+| `description_lines` | Up to 40 strings of up to 500 characters each, placed after the summary and before the portal link |
+
+The entire JSON body must fit within 16 KiB. The request must have `status: "approved"` or the
+service returns 422 `work_item_requires_approved`. The task starts at `not_started`. The default
+project and the tenant's `allowedProjectKeys` are the only permitted destinations. The service
+requires an active editor or owner as assignee in the selected private shared project.
+
+For work items, signed requests to `POST /api/integrations/portal/approval-requests/:approvalId/events`
+record status changes as comments even when the sender supplies no note. They leave task progress
+unchanged. Replaying the same event ID and payload does not add another comment. Omitting
+`work_item` on creation keeps the original status mirroring behavior.
