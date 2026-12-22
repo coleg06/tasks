@@ -73,6 +73,11 @@ function ResponsibilityEditor({
       ) : (
         <p>Accountable owner: {row.owner_name ?? 'Unassigned'}</p>
       )}
+      <div className="event-print-only">
+        {event.canEdit ? <p>Accountable owner: {row.owner_name ?? 'Unassigned'}</p> : null}
+        <p>Readiness: {statusLabels[row.status]}</p>
+        {row.notes ? <p>{row.notes}</p> : null}
+      </div>
       <label>
         Readiness
         <select
@@ -244,9 +249,8 @@ function snapshotValue(value: unknown): React.ReactNode {
 }
 
 export function OriginalRequest({ event }: { event: EventDetail }) {
-  return (
-    <details className="event-original-request event-workflow-card">
-      <summary>Original request · read only</summary>
+  const content = (
+    <>
       <p>
         {event.originalRequestKind === 'earliest_saved_facts'
           ? 'This legacy event has no preserved submission. These are its earliest saved facts.'
@@ -257,6 +261,19 @@ export function OriginalRequest({ event }: { event: EventDetail }) {
       ) : (
         <p>No original request is available.</p>
       )}
-    </details>
+    </>
+  );
+  // Native closed details can suppress their contents even under print media.
+  return (
+    <>
+      <details className="event-original-request event-workflow-card">
+        <summary>Original request · read only</summary>
+        {content}
+      </details>
+      <section className="event-original-request event-workflow-card event-print-only">
+        <h3>Original request · read only</h3>
+        {content}
+      </section>
+    </>
   );
 }

@@ -36,6 +36,7 @@ export type UserNotification = {
   url: string;
   details?: NotificationDetail[];
   taskVersion?: number;
+  allowMinistryParticipant?: boolean;
 };
 
 const preferenceColumns: Record<NotificationKind, { email: string; inApp: string; push: string }> =
@@ -174,8 +175,14 @@ export function taskNotificationAccessStatement(
   env: Env,
   userId: number,
   taskKey: string,
-  participants = false,
+  participants: boolean | 'ministry' = false,
 ) {
+  const participantClause =
+    participants === true
+      ? `OR ${participantAccess('wm.user_id')}`
+      : participants === 'ministry'
+        ? `OR (${participantAccess('wm.user_id')} AND t.source_system = 'portal-event-work' AND EXISTS (SELECT 1 FROM effective_user_permissions event_up WHERE event_up.user_id = wm.user_id AND event_up.permission_key = 'events.view'))`
+        : '';
   return env.DB.prepare(
     `SELECT 1 AS allowed
      FROM tasks t
@@ -199,7 +206,7 @@ export function taskNotificationAccessStatement(
              p.visibility = 'workspace'
              OR wm.role IN ('owner','admin')
              OR pm.user_id IS NOT NULL
-             ${participants ? `OR ${participantAccess('wm.user_id')}` : ''}
+             ${participantClause}
              OR EXISTS (
                SELECT 1 FROM effective_user_permissions manage_up
                WHERE manage_up.user_id = wm.user_id AND manage_up.permission_key = 'tasks.manage'
@@ -222,7 +229,7 @@ export function notificationAccessStatement(
   userId: number,
   entityType: NotificationEntity,
   entityKey: string,
-  participants = false,
+  participants: boolean | 'ministry' = false,
 ) {
   if (entityType === 'task')
     return taskNotificationAccessStatement(env, userId, entityKey, participants);
@@ -244,11 +251,16 @@ export async function canReceiveNotification(
   entityType: NotificationEntity,
   entityKey: string,
   kind?: NotificationKind,
+  allowMinistryParticipant = false,
 ) {
+  const participantMode: boolean | 'ministry' =
+    entityType === 'task' && (kind === 'comment' || kind === 'mention')
+      ? true
+      : entityType === 'task' && allowMinistryParticipant
+        ? 'ministry'
+        : false;
   const participants =
-    entityType === 'task' &&
-    (kind === 'comment' || kind === 'mention') &&
-    (await participantsAvailable(env.DB));
+    participantMode && (await participantsAvailable(env.DB)) ? participantMode : false;
   const access = await notificationAccessStatement(
     env,
     userId,
@@ -365,6 +377,7 @@ async function prepareNotification(
       notification.entityType,
       notification.entityKey,
       notification.kind,
+      notification.allowMinistryParticipant,
     ))
   ) {
     return { status: 'skipped' as const };

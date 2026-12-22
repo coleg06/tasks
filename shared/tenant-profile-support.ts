@@ -190,7 +190,7 @@ export function intakeNotifyEmailsForMinistry(
   const key = normalizeEventMinistryKey(ministry);
   if (!key) return [];
   const configured = vocabulary.intakeNotifyEmailsByMinistry[key];
-  if (!configured?.length) return [];
+  if (!Array.isArray(configured)) return [];
   const unique = new Set<string>();
   for (const raw of configured) {
     const email = raw.trim().toLowerCase();

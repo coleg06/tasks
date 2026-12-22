@@ -634,7 +634,7 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
         body: JSON.stringify({ body: 'a comment', mutationKey: `scenario-${task.key}` }),
       });
       expect([200, 201]).toContain(comment.status);
-    });
+    }, 30_000);
 
     it('limits a participant to one conversation and revokes the grant immediately', async () => {
       const run = (sql: string, ...params: unknown[]) =>

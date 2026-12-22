@@ -51,7 +51,7 @@ describe('event detail print support', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renders a Print button on EventDetailPage that triggers window.print()', async () => {
+  it('prints the saved overview from every tab, preserving disclosure state and handling blocked print', async () => {
     const printSpy = vi.fn();
     vi.stubGlobal('print', printSpy);
     Object.defineProperty(window, 'print', { value: printSpy, configurable: true, writable: true });
@@ -73,15 +73,18 @@ describe('event detail print support', () => {
       factsVersion: 1,
       workflowMode: 'responsibilities',
       originalRequestKind: 'submitted_intake',
-      originalRequest: { title: 'Fall Youth Retreat', ministry: 'Student Ministry' },
+      originalRequest: { title: 'Original submitted title', notes: 'Initial instructions' },
       progress: 100,
       blockerCount: 0,
       canEdit: true,
       canApprove: false,
-      ownerName: 'Jordan Leader',
-      ownerEmail: 'admin@example.org',
+      owner: { name: 'Casey Owner', email: 'owner@example.org' },
       source: null,
       facts: {
+        title: 'Saved title',
+        ministry: 'Education',
+        channels: ['social'],
+        operations: [],
         purpose: 'Weekend student retreat',
         audience: 'Middle and high school students',
         communicationBrief: 'Promote across student channels.',
@@ -115,9 +118,35 @@ describe('event detail print support', () => {
         },
       },
       channels: [{ channel: 'social', campus: 'Main', language: 'en' }],
-      responsibilities: [],
-      workItems: [],
-      deliverables: [],
+      responsibilities: [
+        {
+          responsibility_key: 'R1',
+          area: 'communications',
+          status: 'ready',
+          owner_name: 'Casey Owner',
+          notes: 'Saved plan',
+          canManage: true,
+        },
+      ],
+      workItems: [
+        {
+          work_item_key: 'W1',
+          phase: 'promotion',
+          title: 'Prepare artwork',
+          status: 'in_progress',
+          canManage: true,
+          owner_name: 'Design lead',
+        },
+      ],
+      deliverables: [
+        {
+          deliverable_key: 'D1',
+          title: 'Long'.repeat(100),
+          language: 'en',
+          asset_type: 'social_copy',
+          status: 'approved',
+        },
+      ],
       copyVariants: [],
       assetVersions: [],
       comments: [],
@@ -172,18 +201,80 @@ describe('event detail print support', () => {
     expect(printButton?.textContent).toContain('Print');
     expect(container.querySelector('.event-print-stage')?.textContent).toContain('Planning');
 
-    await act(async () => {
-      printButton?.click();
-    });
+    expect(container.querySelector('.event-detail-meta')?.textContent).toContain('Oct 18, 2026');
+    const disclosure = container.querySelector<HTMLDetailsElement>(
+      'details.event-original-request',
+    );
+    expect(disclosure?.open).toBe(false);
+    const overview = container.querySelector<HTMLElement>('.event-detail-content > div');
+    const snapshot = overview?.querySelector('.event-original-request.event-print-only');
+    expect(snapshot?.textContent).toContain('Initial instructions');
+    expect(overview?.querySelector('.event-facts-grid')?.textContent).toContain('OwnerCasey Owner');
+    expect(
+      overview?.querySelector('.event-responsibility-row .event-print-only')?.textContent,
+    ).toContain('Saved plan');
+    expect(overview?.querySelector('.event-phase-columns .event-print-only')?.textContent).toBe(
+      'Design lead',
+    );
+    expect(overview?.querySelector('.events-table .event-print-only')?.textContent).toBe(
+      'Approved',
+    );
 
-    expect(printSpy).toHaveBeenCalledTimes(1);
+    const tabs = container.querySelectorAll<HTMLButtonElement>('.event-detail-tabs button');
+    expect(tabs).toHaveLength(4);
+    for (const [index, tab] of tabs.entries()) {
+      await act(async () => tab.click());
+      await act(async () => printButton?.click());
+      expect(tab.classList.contains('is-active')).toBe(true);
+      expect(overview?.isConnected).toBe(true);
+      expect(overview?.classList.contains('event-print-only')).toBe(index !== 0);
+      expect(disclosure?.open).toBe(false);
+    }
+    expect(printSpy).toHaveBeenCalledTimes(4);
+    await act(async () => tabs[0]?.click());
+    if (disclosure) disclosure.open = true;
+    const edit = container.querySelector<HTMLButtonElement>('.event-facts-card button');
+    await act(async () => edit?.click());
+    await act(async () => printButton?.click());
+    expect(disclosure?.open).toBe(true);
+    expect(container.querySelector('.event-facts-editor')).not.toBeNull();
+    expect(
+      container.querySelector('.event-facts-card .event-print-only .event-facts-grid')?.textContent,
+    ).toContain('Casey Owner');
+
+    printSpy.mockImplementationOnce(() => {
+      throw new DOMException('Blocked', 'SecurityError');
+    });
+    await act(async () => printButton?.click());
+    expect(container.querySelector('[role="alert"] a')?.getAttribute('href')).toContain(
+      '/events/EVT-PRINT-1',
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Printing is unavailable',
+    );
+    await act(async () => printButton?.click());
+    expect(container.querySelector('.event-detail-page > [role="alert"]')).toBeNull();
   });
 
   it('includes @media print rules that remove shell clipping and hide navigation chrome', () => {
     const tokensCss = readFileSync(resolve(process.cwd(), 'web/src/styles/tokens.css'), 'utf8');
     const printBlockStart = tokensCss.indexOf('@media print {');
     expect(printBlockStart).toBeGreaterThan(-1);
-    const printCss = tokensCss.slice(printBlockStart);
+    const printCss = tokensCss.slice(printBlockStart, tokensCss.indexOf('\n}', printBlockStart));
+    expect(printCss).toMatch(/\.event-detail-page \.event-print-only\s*\{\s*display: block/);
+    expect(printCss).toMatch(/\.event-detail-page \.events-table\s*\{\s*table-layout: fixed/);
+    expect(printCss).toContain('overflow-wrap: anywhere');
+    expect(printCss).toContain('color-scheme: light');
+    for (const selector of [
+      'details.event-original-request',
+      '.event-copy-workspace',
+      '.event-assets-workspace',
+      '.event-activity-layout',
+      '.event-facts-editor',
+    ]) {
+      const rule = printCss.split('}').find((block) => block.includes(selector));
+      expect(rule).toContain('display: none');
+    }
 
     expect(printCss).toContain('.tasks-shell');
     expect(printCss).toContain('.event-detail-page');

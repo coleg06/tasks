@@ -917,6 +917,7 @@ export function EventDetailPage() {
   const patchWorkItem = usePatchEventWorkItem(eventKey);
   const patchDeliverable = usePatchDeliverable(eventKey);
   const createComment = useCreateEventComment(eventKey);
+  const [printFailed, setPrintFailed] = useState(false);
   const [tab, setTab] = useState<DetailTab>('overview');
   const [editingFacts, setEditingFacts] = useState(false);
   const [editingWorkItemKey, setEditingWorkItemKey] = useState<string | null>(null);
@@ -1012,6 +1013,9 @@ export function EventDetailPage() {
             <div className="event-detail-meta">
               <span>
                 <CalendarDays /> {displayDate(event.startAt)}
+                {event.endAt && event.endAt.slice(0, 10) !== event.startAt.slice(0, 10)
+                  ? ` – ${displayDate(event.endAt)}`
+                  : ''}
               </span>
               <span>
                 <Clock3 /> {displayTime(event.startAt)}
@@ -1037,7 +1041,15 @@ export function EventDetailPage() {
           <div className="event-detail-header-actions">
             <button
               className="button-quiet event-print-button"
-              onClick={() => window.print()}
+              onClick={() => {
+                // Print this document, including when the parent is a different origin.
+                setPrintFailed(false);
+                try {
+                  window.print();
+                } catch {
+                  setPrintFailed(true);
+                }
+              }}
               type="button"
             >
               <Printer aria-hidden="true" /> Print
@@ -1056,6 +1068,21 @@ export function EventDetailPage() {
         </div>
       </header>
 
+      {printFailed ? (
+        <p role="alert" className="event-inline-error">
+          Printing is unavailable here.{' '}
+          <Link
+            to="/events/$eventKey"
+            params={{ eventKey }}
+            search={{ view: 'open' }}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open the event in a new window
+          </Link>{' '}
+          and try again.
+        </p>
+      ) : null}
       <nav className="event-detail-tabs" aria-label="Event workspace sections">
         {(
           [
@@ -1086,8 +1113,9 @@ export function EventDetailPage() {
       </nav>
 
       <main className="event-detail-content">
-        {tab === 'overview' ? (
-          <>
+        {/* Keep the saved overview available for browser printing without changing tabs or drafts. */}
+        <div className={tab === 'overview' ? undefined : 'event-print-only'}>
+          <section aria-label="Event request">
             <section className="event-readiness-panel">
               <div className="event-readiness-score">
                 <div style={{ '--progress': `${event.progress * 3.6}deg` } as React.CSSProperties}>
@@ -1148,8 +1176,13 @@ export function EventDetailPage() {
                 </header>
                 {editingFacts ? (
                   <FactsEditor event={event} onClose={() => setEditingFacts(false)} />
-                ) : (
+                ) : null}
+                <div className={editingFacts ? 'event-print-only' : undefined}>
                   <div className="event-facts-grid">
+                    <div>
+                      <span>Owner</span>
+                      <p>{event.owner?.name || 'Unassigned'}</p>
+                    </div>
                     <div>
                       <span>Purpose</span>
                       <p>{event.facts.purpose}</p>
@@ -1314,7 +1347,7 @@ export function EventDetailPage() {
                       </div>
                     ) : null}
                   </div>
-                )}
+                </div>
               </article>
 
               <article className="event-channel-card">
@@ -1334,6 +1367,8 @@ export function EventDetailPage() {
             </section>
 
             <OriginalRequest event={event} />
+          </section>
+          <section aria-label="Event workflow">
             <ResponsibilitiesPanel event={event} staff={eventOptions.data?.staff ?? []} />
             <section className="event-workflow-card">
               <header>
@@ -1458,6 +1493,14 @@ export function EventDetailPage() {
                           ) : (
                             <small>{item.owner_name ?? 'Unassigned'}</small>
                           )}
+                          {item.canManage ? (
+                            <small className="event-print-only">
+                              {item.owner_name ?? 'Unassigned'}
+                            </small>
+                          ) : null}
+                          <small className="event-print-only">
+                            {workStatusLabels[item.status]}
+                          </small>
                           {canUpdateStatus ? (
                             <label>
                               <span className="sr-only">Status</span>
@@ -1535,6 +1578,11 @@ export function EventDetailPage() {
                         <td>{displayDate(deliverable.due_at)}</td>
                         <td>
                           {event.canEdit ? (
+                            <span className="event-print-only">
+                              {deliverableStatusLabels[deliverable.status]}
+                            </span>
+                          ) : null}
+                          {event.canEdit ? (
                             <select
                               className={`event-status-select status-${deliverable.status}`}
                               disabled={patchDeliverable.isPending}
@@ -1565,8 +1613,8 @@ export function EventDetailPage() {
                 </table>
               </div>
             </section>
-          </>
-        ) : null}
+          </section>
+        </div>
 
         {tab === 'copy' ? (
           <section className="event-copy-workspace">

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.18.0
+
+- Grant configured ministry recipients per-task participant access on staged Portal promotion work upserts (preserving manual removals across revisions) and route deduplicated promotion alerts and email notifications without requiring private project membership.
+- Polish Event detail printing to include the event owner, multi-day date range, saved overview, original request, and workflow details from any active tab, with a standalone fallback link when embedded printing is blocked.
+
 ## 1.17.0
 
 - Portal approvals can create a work item after approval. It starts at `not_started`, includes the submitted details and adds an eligible requester as a participant. Later approval events appear as comments and leave task progress unchanged.

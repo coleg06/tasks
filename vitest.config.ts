@@ -29,17 +29,18 @@ function integrationTenantProfile(): Plugin {
 
 const usesNeutralProfile = readFileSync(profilePath, 'utf8').includes(activeProfile);
 const include = ['tests/**/*.test.ts', 'tests/**/*.test.mjs'];
+const globalSetup = './tests/platform/workerd-setup.ts';
 
 export default defineConfig({
   test: {
     coverage: { reporter: ['text', 'json-summary'] },
     projects: [
-      { test: { name: 'default', environment: 'node', include } },
+      { test: { name: 'default', environment: 'node', include, globalSetup } },
       ...(usesNeutralProfile
         ? [
             {
               plugins: [integrationTenantProfile()],
-              test: { name: 'integration', environment: 'node', include },
+              test: { name: 'integration', environment: 'node', include, globalSetup },
             },
           ]
         : []),

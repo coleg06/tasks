@@ -5453,7 +5453,8 @@ tr:first-child > .preferences-cell {
   height: 32px;
 }
 
-.event-print-stage {
+.event-detail-meta .event-print-stage,
+.event-detail-page .event-print-only {
   display: none;
 }
 
@@ -7280,7 +7281,11 @@ tr:first-child > .preferences-cell {
   }
 
   :root,
-  [data-theme="dark"] {
+  [data-theme="dark"],
+  .event-detail-page {
+    color-scheme: light;
+    --info: #1e40af;
+    --info-subtle: #eff6ff;
     --bg: #ffffff;
     --bg-raised: #ffffff;
     --bg-subtle: #f8fafc;
@@ -7320,6 +7325,7 @@ tr:first-child > .preferences-cell {
   }
 
   .tasks-sidebar,
+  .impersonation-banner,
   .mobile-shell-bar,
   .mobile-nav-backdrop,
   .offline-banner,
@@ -7333,18 +7339,26 @@ tr:first-child > .preferences-cell {
   .event-workflow-header-actions,
   .event-phase-columns section > div > .event-work-edit,
   .event-work-item-editor,
-  .event-responsibility-add,
+  .event-detail-page .event-responsibility-add,
   .event-responsibilities button,
-  .event-asset-form,
-  .event-asset-card footer,
-  .event-copy-card form,
-  .event-comments-card form,
-  .event-phase-columns label svg,
+  .event-copy-workspace,
+  .event-assets-workspace,
+  .event-activity-layout,
+  .event-facts-editor,
+  .event-inline-error,
+  details.event-original-request,
+  .event-detail-page .event-responsibility-row label,
+  .event-phase-columns label,
+  .event-status-select,
   .event-phase-columns section > div > button:first-child {
     display: none;
   }
 
-  .event-print-stage {
+  .event-detail-page .event-print-only {
+    display: block;
+  }
+
+  .event-detail-meta .event-print-stage {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -7356,7 +7370,12 @@ tr:first-child > .preferences-cell {
     background: #ffffff;
   }
 
-  .event-detail-title h1 {
+  .event-detail-page {
+    overflow-wrap: anywhere;
+  }
+
+  .event-detail-title h1,
+  .event-phase-columns section > div > span strong {
     overflow: visible;
     text-overflow: clip;
     white-space: normal;
@@ -7370,10 +7389,8 @@ tr:first-child > .preferences-cell {
   .event-readiness-panel,
   .event-overview-grid,
   .event-phase-columns,
-  .event-copy-grid,
-  .event-assets-grid,
-  .event-activity-layout {
-    grid-template-columns: 1fr;
+  .event-detail-page .event-responsibility-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .event-readiness-panel,
@@ -7383,10 +7400,8 @@ tr:first-child > .preferences-cell {
   .event-deliverables-card,
   .event-original-request,
   .event-responsibility-row,
-  .event-copy-card,
-  .event-asset-card,
-  .event-comments-card,
-  .event-history-card {
+  .event-phase-columns > section {
+    overflow: visible;
     background: #ffffff;
     box-shadow: none;
     margin-bottom: 12px;
@@ -7395,30 +7410,36 @@ tr:first-child > .preferences-cell {
   .event-readiness-panel,
   .event-channel-card,
   .event-responsibility-row,
-  .event-copy-card,
-  .event-asset-card,
-  .event-phase-columns > section,
+  .event-phase-columns section > div,
+  .event-facts-grid > div,
   .events-table tbody tr {
     break-inside: avoid;
     page-break-inside: avoid;
   }
 
-  .event-phase-columns select,
-  .event-status-select,
-  .event-responsibility-row select {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    padding: 0;
-    color: #111827;
-    font-weight: 500;
+  .event-phase-columns section > div {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
   }
 
-  .event-responsibility-row textarea {
-    min-height: auto;
-    resize: none;
-    background: #ffffff;
-    border-color: #e5e7eb;
+  .event-detail-page .events-table {
+    table-layout: fixed;
+  }
+
+  .event-detail-page .events-table th,
+  .event-detail-page .events-table td {
+    padding: 6px;
+    white-space: normal;
+  }
+
+  .event-facts-grid p,
+  .event-responsibility-row p,
+  .event-original-request dd {
+    white-space: pre-wrap;
+  }
+
+  .event-facts-grid a {
+    display: inline;
+    margin: 0;
   }
 
   .event-facts-grid a::after {

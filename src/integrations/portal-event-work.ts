@@ -1,12 +1,19 @@
 import type { Context } from 'hono';
 import { z } from 'zod';
 import { tenantProfile } from '../../shared/tenant-profile';
-import { tenantExtensions } from '../../shared/tenant-profile-support';
+import {
+  intakeNotifyEmailsForMinistry,
+  tenantExtensions,
+} from '../../shared/tenant-profile-support';
 import type { TaskAppEnv } from '../app-env';
 import { constantTimeEqual } from '../auth/google';
 import type { Env } from '../env';
+import { logApplicationError } from '../logging';
 import { sha256Hex } from '../mobile/assertion';
+import { notificationsConfigured, sendUserNotification, taskUrl } from '../notifications/email';
+import { ministryAlertAccess, ministryAlertPrefix, taskAlertAccess } from '../notifications/portal';
 import { agileSchemaAvailable, issueKeyAssignmentStatements } from '../persistence/agile-schema';
+import { participantAccess, participantsAvailable } from '../persistence/task-participants';
 import { publicOrigin } from '../runtime/identity-config';
 import { sortKey } from '../tasks/service';
 import { portalApprovalSignature } from './portal-approval';
@@ -33,6 +40,9 @@ const factsSchema = z
   .strictObject({
     title: text(240),
     purpose: text(4000),
+    ministry: text(120)
+      .refine((s) => !/[\r\n\t]/.test(s))
+      .optional(),
     date,
     time,
     end_date: date,
@@ -243,6 +253,68 @@ const link = (env: Env, p: Payload) =>
     .bind(p.environment, p.event_id, p.work.team)
     .first<Link>();
 
+// Eligible ministry recipients receive per-task participant access on promotion upserts
+// instead of requiring private project membership. Manual removals are never restored.
+const ministryParticipantCandidates = `FROM tasks t
+  JOIN projects p ON p.id=t.project_id
+  JOIN task_participant_candidates c ON c.workspace_id=p.workspace_id
+  WHERE t.task_key=? AND p.project_type='shared' AND p.archived_at IS NULL AND t.archived_at IS NULL
+    AND (t.assignee_user_id IS NULL OR c.user_id <> t.assignee_user_id) AND c.user_id <> ?
+    AND LOWER(c.email) IN (SELECT value FROM json_each(?))
+    AND EXISTS (SELECT 1 FROM effective_user_permissions up WHERE up.user_id=c.user_id AND up.permission_key='events.view')
+    AND NOT EXISTS (SELECT 1 FROM task_participants existing WHERE existing.task_id=t.id AND existing.user_id=c.user_id)
+    AND NOT EXISTS (
+      SELECT 1 FROM task_events removed
+      WHERE removed.task_id=t.id AND removed.action='participant_removed'
+        AND json_extract(removed.changes_json,'$.userId')=c.user_id
+    )`;
+
+// The receiver creates a private task, not an events row. Require both kinds of access.
+// Use one bound JSON array so routing cannot exceed the database parameter limit.
+const ministryRecipients = (participants: boolean) => `FROM tasks t
+  JOIN projects p ON p.id=t.project_id
+  JOIN workspace_members wm ON wm.workspace_id=p.workspace_id
+  JOIN users u ON u.id=wm.user_id
+  LEFT JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=u.id
+  LEFT JOIN user_notification_preferences np ON np.user_id=u.id
+  WHERE t.task_key=? AND u.status='active'
+    AND (t.assignee_user_id IS NULL OR u.id <> t.assignee_user_id) AND u.id <> ?
+    AND LOWER(u.email) IN (SELECT value FROM json_each(?))
+    AND ${ministryAlertAccess}
+    AND ${taskAlertAccess(participants ? participantAccess('u.id') : '')}`;
+
+async function sendMinistryEmails(
+  env: Env,
+  key: string,
+  actor: number,
+  emails: string,
+  dedupe: string,
+  title: string,
+) {
+  const hasParticipants = await participantsAvailable(env.DB);
+  const recipients = await env.DB.prepare(`SELECT u.id ${ministryRecipients(hasParticipants)}`)
+    .bind(key, actor, emails)
+    .all<{ id: number }>();
+  await Promise.all(
+    recipients.results.map(({ id }) =>
+      sendUserNotification(env, {
+        userId: id,
+        actorUserId: actor,
+        kind: 'assignment',
+        entityType: 'task',
+        entityKey: key,
+        dedupeKey: `${dedupe}:${id}`,
+        subject: `Event promotion requested: ${title}`,
+        heading: 'An approved event needs promotion',
+        message: `Review the promotion work for ${title}.`,
+        url: taskUrl(env, key),
+        allowMinistryParticipant: true,
+        // No taskVersion: the transaction already reserved any Portal alerts.
+      }),
+    ),
+  );
+}
+
 export async function ingestPortalEventWorkIntent(c: AppContext) {
   c.header('Cache-Control', 'no-store');
   const auth = await authenticatedBody(c);
@@ -290,6 +362,12 @@ export async function ingestPortalEventWorkIntent(c: AppContext) {
       operation: p.operation,
     });
     const dedupe = `portal-event-work:${p.idempotency_key}`;
+    // A single approval can fan out to four teams. Notify only on promotion upserts.
+    const ministryEmails =
+      p.operation === 'upsert' && p.work.team === 'promotion' && facts.ministry
+        ? intakeNotifyEmailsForMinistry(facts.ministry)
+        : [];
+    const ministryDedupe = `${ministryAlertPrefix}${p.idempotency_key}`;
     const responseStatus = previous ? 200 : 201;
     const db = c.env.DB;
     const taskWrite = previous
@@ -339,6 +417,8 @@ export async function ingestPortalEventWorkIntent(c: AppContext) {
             now,
           );
     const hasAgile = !previous ? await agileSchemaAvailable(db) : false;
+    const hasParticipants = ministryEmails.length ? await participantsAvailable(db) : false;
+    const ministryEmailsJson = ministryEmails.length ? JSON.stringify(ministryEmails) : '';
     // All writes, including the original wire response, commit in ONE SQL-port transaction.
     // The unique receipt and monotonic link guard roll back losing concurrent deliveries.
     await db.batch([
@@ -364,6 +444,32 @@ export async function ingestPortalEventWorkIntent(c: AppContext) {
           changes,
           p.idempotency_key,
         ),
+      ...(ministryEmails.length && hasParticipants
+        ? [
+            db
+              .prepare(`INSERT INTO task_events (task_id,actor_user_id,action,changes_json)
+          SELECT t.id,?,'participant_added',json_object('userId',c.user_id,'participant',c.email)
+          ${ministryParticipantCandidates}`)
+              .bind(config.actor_user_id, key, config.actor_user_id, ministryEmailsJson),
+            db
+              .prepare(`INSERT INTO audit_events (actor_user_id,entity_type,entity_key,action,changes_json,request_id)
+          SELECT ?,'task',t.task_key,'task.participant_added',json_object('userId',c.user_id,'source',?),?
+          ${ministryParticipantCandidates}`)
+              .bind(
+                config.actor_user_id,
+                sourceSystem,
+                p.idempotency_key,
+                key,
+                config.actor_user_id,
+                ministryEmailsJson,
+              ),
+            db
+              .prepare(`INSERT OR IGNORE INTO task_participants (task_id,user_id,added_by_user_id)
+          SELECT t.id,c.user_id,?
+          ${ministryParticipantCandidates}`)
+              .bind(config.actor_user_id, key, config.actor_user_id, ministryEmailsJson),
+          ]
+        : []),
       // Only recipients with Portal identity and opted-in delivery preferences need this outbox.
       db
         .prepare(`INSERT INTO notification_outbox (dedupe_key,user_id,actor_user_id,kind,entity_type,entity_key,task_version,in_app_requested,push_requested)
@@ -371,6 +477,22 @@ export async function ingestPortalEventWorkIntent(c: AppContext) {
         FROM tasks t JOIN users u ON u.id=t.assignee_user_id JOIN user_notification_preferences np ON np.user_id=u.id
         WHERE t.task_key=? AND u.portal_db_id IS NOT NULL AND (np.assignment_in_app=1 OR np.assignment_push=1)`)
         .bind(dedupe, config.actor_user_id, key),
+      ...(ministryEmails.length
+        ? [
+            db
+              .prepare(`INSERT INTO notification_outbox (dedupe_key,user_id,actor_user_id,kind,entity_type,entity_key,task_version,in_app_requested,push_requested)
+          SELECT ?,u.id,?,'assignment','task',t.task_key,t.version,np.assignment_in_app,np.assignment_push
+          ${ministryRecipients(hasParticipants)}
+          AND u.portal_db_id IS NOT NULL AND (np.assignment_in_app=1 OR np.assignment_push=1)`)
+              .bind(
+                ministryDedupe,
+                config.actor_user_id,
+                key,
+                config.actor_user_id,
+                ministryEmailsJson,
+              ),
+          ]
+        : []),
       db
         .prepare(`INSERT INTO portal_event_work_receipts (environment,idempotency_key,payload_sha256,body_sha256,response_status,response_body)
         VALUES (?,?,?,?,?, (SELECT json_patch(json_object('ok',json('true'),'task',json_object('key',t.task_key,'url',?)),
@@ -391,6 +513,21 @@ export async function ingestPortalEventWorkIntent(c: AppContext) {
           config.project_id,
         ),
     ]);
+    // Automatic email remains disabled in dev. Only the committing request can schedule it.
+    if (ministryEmails.length && notificationsConfigured(c.env)) {
+      c.executionCtx.waitUntil(
+        sendMinistryEmails(
+          c.env,
+          key,
+          config.actor_user_id,
+          JSON.stringify(ministryEmails),
+          ministryDedupe,
+          facts.title,
+        ).catch((error) =>
+          logApplicationError('notification.delivery_failed', error, c.env, c.get('requestId')),
+        ),
+      );
+    }
     const committed = await receipt(c.env, auth.key);
     if (committed) return replay(c, committed, p, bodyHash);
   } catch {

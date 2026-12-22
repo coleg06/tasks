@@ -94,6 +94,10 @@ Attendance is an integer from 0 to 1,000,000, budget cents from 0 to
 1,000,000,000, and each buffer from 0 to 1440. `needs` has exactly four boolean
 keys: `promotion`, `av`, `facilities`, `registration`.
 
+Senders may include `work.facts.ministry` as nonblank text of up to 120 characters.
+Include it in the approved facts hash exactly as sent. Omitting it preserves the
+previous hash and disables ministry routing for that intent.
+
 `payload_sha256` is SHA-256 of canonical
 `{"schema_version":1,"fields":<facts with sorted rooms>}`. It is **not** a hash
 of the envelope, work answers, or raw request. The receiver recomputes it. The
@@ -141,10 +145,31 @@ Success (at most 16 KiB):
 The optional notification receipt is present when the assignee has a Portal
 identity and has opted into assignment in-app or push notifications. It names
 a durable row in the existing notification outbox; acceptance does not claim
-that a notification has been delivered. No notification row is created when
-neither channel applies. URLs use the deployment's `TASKS_PUBLIC_ORIGIN` or
+that a notification has been delivered. The receipt only describes the assignee.
+URLs use the deployment's `TASKS_PUBLIC_ORIGIN` or
 normal public-origin resolution. Configure that origin to match the sender's
 allowed Tasks origin before enabling release.
+
+### Ministry notifications
+
+A promotion upsert can also notify recipients configured in
+`events.intakeNotifyEmailsByMinistry`. The ministry lookup ignores surrounding
+whitespace, case and diacritics. Other teams and cancellations do not trigger
+this notification. For each approved revision the same transaction grants
+eligible recipients per-task participant access on the promotion task (without
+granting private project membership) and queues at most one alert per eligible
+recipient, excluding the agent and team assignee. Manual participant removal is
+preserved across later revisions. Recipients must be active workspace members
+with `tasks.view` and `events.view`. The publisher rechecks access before
+delivery. Portal alerts require a Portal identity and assignment in-app or push
+opt-in.
+
+The receiver creates a task, so links target the task. The standard email path
+checks assignment preferences, deduplication and quotas. Automatic email is
+production-only and this receiver remains dev-only. No email is sent in this
+phase.
+
+## Errors
 
 All responses are no-store. Errors return `{ "error": "<code>" }`:
 

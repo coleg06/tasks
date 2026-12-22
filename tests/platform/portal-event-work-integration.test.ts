@@ -6,6 +6,8 @@ import * as profileSupport from '../../shared/tenant-profile-support';
 import { app } from '../../src/app';
 import type { Env } from '../../src/env';
 import { canonicalEventJSON } from '../../src/integrations/portal-event-work';
+import * as mail from '../../src/notifications/email';
+import { retryTaskAlertOutbox, taskAlertPublisherConfigured } from '../../src/notifications/portal';
 import type { SqlDatabase } from '../../src/platform/ports';
 import { SqliteDatabase } from '../../src/platform/sqlite/driver';
 import { readMigrations, runMigrations } from '../../src/platform/sqlite/migrate';
@@ -20,7 +22,10 @@ const id = '56f5df3b-10f1-4ecd-b7a8-2e9f79828451';
 const origin = testOrigins.development;
 const config = {
   actorEmail: tenantProfile.agent.email,
-  teams: { av: { projectKey: 'EVENTAV', assigneeEmail: 'event-av@example.org' } },
+  teams: {
+    av: { projectKey: 'EVENTAV', assigneeEmail: 'event-av@example.org' },
+    promotion: { projectKey: 'EVENTAV', assigneeEmail: 'event-av@example.org' },
+  },
 };
 const facts = {
   title: 'Example event',
@@ -51,19 +56,30 @@ function canonical(value: unknown): string {
       .join(',')}}`;
   return JSON.stringify(value);
 }
-function payload(revision = 1, previous: string | null = null, cancel = false) {
-  const fields = { ...facts, needs: { ...facts.needs, av: !cancel } };
+function payload(
+  revision = 1,
+  previous: string | null = null,
+  cancel = false,
+  team = 'av',
+  ministry?: string,
+) {
+  const fields = {
+    ...facts,
+    ...(ministry === undefined ? {} : { ministry }),
+    needs: { ...facts.needs, [team]: !cancel },
+  };
+  const intent = cancel ? `cancel_${team}` : team;
   return {
     version: 1,
     environment: 'dev',
     event_id: id,
     revision,
     payload_sha256: digest(canonical({ schema_version: 1, fields })),
-    idempotency_key: `evt:${id}:r${revision}:${cancel ? 'cancel_av' : 'av'}`,
-    intent_key: cancel ? 'cancel_av' : 'av',
+    idempotency_key: `evt:${id}:r${revision}:${intent}`,
+    intent_key: intent,
     operation: cancel ? 'cancel' : 'upsert',
     work: {
-      team: 'av',
+      team,
       title: fields.title,
       facts: fields,
       answer: cancel ? null : 'Two microphones',
@@ -99,7 +115,8 @@ for (const backend of ['sqlite', 'd1'] as const)
       signedRoute = path,
     ) {
       const timestamp = String(Math.floor(Date.now() / 1000));
-      return app.request(
+      const pending: Promise<unknown>[] = [];
+      const response = await app.request(
         `${origin}${path}`,
         {
           method: 'POST',
@@ -114,7 +131,10 @@ for (const backend of ['sqlite', 'd1'] as const)
           },
         },
         env,
+        { waitUntil: (promise) => pending.push(promise), passThroughOnException() {}, props: {} },
       );
+      await Promise.all(pending);
+      return response;
     }
     async function member(email: string, principal: string, portalId: number | null) {
       await db
@@ -145,6 +165,95 @@ for (const backend of ['sqlite', 'd1'] as const)
         .run();
       return uid;
     }
+    async function routeMinistry() {
+      const addresses = [
+        'coordinator',
+        'inactive',
+        'outsider',
+        'restricted',
+        'notasks',
+        'noevents',
+        'optout',
+        'emailonly',
+      ];
+      const emails = addresses.map((name) => `${name}@example.org`);
+      await db.batch([
+        ...emails.map((email, i) =>
+          db
+            .prepare(
+              'INSERT OR IGNORE INTO users (email,principal_type,portal_db_id) VALUES (?,?,?)',
+            )
+            .bind(email, 'human', email === 'emailonly@example.org' ? null : 1200 + i),
+        ),
+        ...emails.map((email) =>
+          db
+            .prepare(
+              "INSERT OR IGNORE INTO user_permissions (user_id,permission_key) SELECT id,'tasks.view' FROM users WHERE email=?",
+            )
+            .bind(email),
+        ),
+        ...emails.map((email) =>
+          db
+            .prepare(
+              "INSERT OR IGNORE INTO workspace_members (workspace_id,user_id,role) SELECT w.id,u.id,'member' FROM workspaces w JOIN users u ON u.email=? WHERE w.workspace_key=?",
+            )
+            .bind(email, tenantProfile.workspaceKey),
+        ),
+        ...emails.map((email) =>
+          db
+            .prepare(
+              "INSERT OR IGNORE INTO project_members (project_id,user_id,role) SELECT p.id,u.id,'editor' FROM projects p JOIN users u ON u.email=? WHERE p.project_key='EVENTAV'",
+            )
+            .bind(email),
+        ),
+        ...emails
+          .filter((email) => email !== 'noevents@example.org')
+          .map((email) =>
+            db
+              .prepare(
+                "INSERT OR IGNORE INTO user_permissions (user_id,permission_key) SELECT id,'events.view' FROM users WHERE email=?",
+              )
+              .bind(email),
+          ),
+        ...emails.map((email) =>
+          db
+            .prepare(
+              'INSERT OR REPLACE INTO user_notification_preferences (user_id,assignment_push) SELECT id,? FROM users WHERE email=?',
+            )
+            .bind(email === 'optout@example.org' ? 0 : 1, email),
+        ),
+        db.prepare("UPDATE users SET status='disabled' WHERE email='inactive@example.org'"),
+        db.prepare(
+          "DELETE FROM workspace_members WHERE user_id=(SELECT id FROM users WHERE email='outsider@example.org')",
+        ),
+        db.prepare(
+          "DELETE FROM project_members WHERE user_id IN (SELECT id FROM users WHERE email IN ('restricted@example.org','notasks@example.org'))",
+        ),
+        db.prepare(
+          "DELETE FROM user_permissions WHERE permission_key='tasks.view' AND user_id=(SELECT id FROM users WHERE email='notasks@example.org')",
+        ),
+        db
+          .prepare(
+            "INSERT OR IGNORE INTO user_permissions (user_id,permission_key) SELECT id,'events.view' FROM users WHERE email IN (?,?)",
+          )
+          .bind(config.teams.promotion.assigneeEmail, config.actorEmail),
+      ]);
+      const vocabulary = {
+        ...profileSupport.DEFAULT_EVENT_VOCABULARY,
+        intakeNotifyEmailsByMinistry: {
+          cafe: [
+            ...emails,
+            ' Coordinator@example.org ',
+            config.teams.promotion.assigneeEmail,
+            config.actorEmail,
+          ],
+        },
+      };
+      const resolve = profileSupport.intakeNotifyEmailsForMinistry;
+      vi.spyOn(profileSupport, 'intakeNotifyEmailsForMinistry').mockImplementation((ministry) =>
+        resolve(ministry, vocabulary),
+      );
+    }
     beforeAll(async () => {
       if (backend === 'd1') {
         worker = await openWorkerdBindings();
@@ -157,10 +266,12 @@ for (const backend of ['sqlite', 'd1'] as const)
     }, 120000);
     beforeEach(async () => {
       vi.spyOn(profileSupport, 'tenantExtensions').mockImplementation(extension);
+      await db.prepare('DROP TRIGGER IF EXISTS event_test_failure').run();
       for (const table of [
         'portal_event_work_receipts',
         'portal_event_work_links',
         'notification_outbox',
+        'notification_deliveries',
         'tasks',
       ])
         await db.prepare(`DELETE FROM ${table}`).run();
@@ -221,6 +332,220 @@ for (const backend of ['sqlite', 'd1'] as const)
       ])
         expect(await count(table)).toBe(1);
     });
+    it('binds optional ministry to the approved facts hash and validates its bounds', async () => {
+      for (const value of [' ', 'x'.repeat(121), 'Youth\nMinistry', 'Youth\tMinistry']) {
+        expect((await send(payload(1, null, false, 'promotion', value))).status).toBe(400);
+      }
+      const changed = payload(1, null, false, 'promotion', 'Education');
+      changed.work.facts.ministry = 'Outreach';
+      expect((await send(changed)).status).toBe(422);
+      expect(await count('tasks')).toBe(0);
+    });
+
+    it('grants per-task participant access and reserves authorized promotion alerts once without emailing in dev', async () => {
+      await routeMinistry();
+      const email = vi.spyOn(mail, 'sendUserNotification');
+      const body = payload(1, null, false, 'promotion', ' Café ');
+      const first = await send(body);
+      expect(first.status).toBe(201);
+      const result = (await first.json()) as {
+        task: { key: string };
+        notification_receipt: string;
+      };
+      const rows = await db
+        .prepare(
+          'SELECT o.id,u.email,o.push_requested FROM notification_outbox o JOIN users u ON u.id=o.user_id ORDER BY o.id',
+        )
+        .all();
+      expect(rows.results).toEqual([
+        { id: expect.any(Number), email: config.teams.promotion.assigneeEmail, push_requested: 0 },
+        { id: expect.any(Number), email: 'coordinator@example.org', push_requested: 1 },
+        { id: expect.any(Number), email: 'restricted@example.org', push_requested: 1 },
+      ]);
+      const participants = await db
+        .prepare(
+          'SELECT u.email FROM active_task_participants tp JOIN tasks t ON t.id=tp.task_id JOIN users u ON u.id=tp.user_id WHERE t.task_key=? ORDER BY u.email',
+        )
+        .bind(result.task.key)
+        .all<{ email: string }>();
+      expect(participants.results.map((r) => r.email)).toEqual([
+        'coordinator@example.org',
+        'emailonly@example.org',
+        'optout@example.org',
+        'restricted@example.org',
+      ]);
+      // Non-member ministry recipient stays out of private project membership.
+      expect(
+        await db
+          .prepare(
+            "SELECT 1 FROM project_members pm JOIN users u ON u.id=pm.user_id WHERE u.email='restricted@example.org'",
+          )
+          .first(),
+      ).toBeNull();
+      expect(result.notification_receipt).toBe(`notification_outbox:${rows.results[0]?.id}`);
+      expect(await (await send(body)).json()).toEqual(result);
+      expect((await send(payload(1, null, false, 'av', 'Café'))).status).toBe(201);
+      // Participant access is per-task only: restricted cannot access the sibling private AV task.
+      const restricted = await db
+        .prepare("SELECT id FROM users WHERE email='restricted@example.org'")
+        .first<{ id: number }>();
+      expect(
+        await mail.canReceiveNotification(
+          env,
+          restricted?.id ?? 0,
+          'task',
+          result.task.key,
+          'assignment',
+          true,
+        ),
+      ).toBe(true);
+      expect(
+        await mail.canReceiveNotification(
+          env,
+          restricted?.id ?? 0,
+          'task',
+          `EVT-${id}-av`,
+          'comment',
+        ),
+      ).toBe(false);
+      // Manual participant removal is preserved across subsequent approved revisions.
+      await db
+        .prepare(
+          'DELETE FROM task_participants WHERE user_id=? AND task_id=(SELECT id FROM tasks WHERE task_key=?)',
+        )
+        .bind(restricted?.id ?? 0, result.task.key)
+        .run();
+      await db
+        .prepare(
+          "INSERT INTO task_events (task_id,actor_user_id,action,changes_json) SELECT id,(SELECT id FROM users WHERE email=?),'participant_removed',json_object('userId',?) FROM tasks WHERE task_key=?",
+        )
+        .bind(config.actorEmail, restricted?.id ?? 0, result.task.key)
+        .run();
+      expect((await send(payload(2, result.task.key, false, 'promotion', 'Café'))).status).toBe(
+        200,
+      );
+      const participantsAfterRemoval = await db
+        .prepare(
+          'SELECT u.email FROM active_task_participants tp JOIN tasks t ON t.id=tp.task_id JOIN users u ON u.id=tp.user_id WHERE t.task_key=? ORDER BY u.email',
+        )
+        .bind(result.task.key)
+        .all<{ email: string }>();
+      expect(participantsAfterRemoval.results.map((r) => r.email)).toEqual([
+        'coordinator@example.org',
+        'emailonly@example.org',
+        'optout@example.org',
+      ]);
+      expect((await send(payload(3, result.task.key, true, 'promotion', 'Café'))).status).toBe(200);
+      expect((await send(payload(4, result.task.key, false, 'promotion', 'Other'))).status).toBe(
+        200,
+      );
+      expect(await count('notification_outbox')).toBe(8);
+      expect(email).not.toHaveBeenCalled();
+      expect(await count('notification_deliveries')).toBe(0);
+    }, 30_000);
+
+    it('only schedules eligible emails after commit and leaves preference and quota enforcement to the mail service', async () => {
+      await routeMinistry();
+      const body = payload(1, null, false, 'promotion', 'Café');
+      // Simulate future email enablement without changing the receiver or sending mail.
+      const deliver = mail.sendUserNotification;
+      vi.spyOn(mail, 'notificationsConfigured').mockReturnValue(true);
+      const email = vi.spyOn(mail, 'sendUserNotification').mockResolvedValue({ status: 'skipped' });
+      await db
+        .prepare(
+          "CREATE TRIGGER event_test_failure BEFORE INSERT ON portal_event_work_receipts BEGIN SELECT RAISE(ABORT,'synthetic_failure'); END",
+        )
+        .run();
+      try {
+        expect((await send(body)).status).toBe(503);
+        expect(await count('notification_outbox')).toBe(0);
+        expect(await count('task_participants')).toBe(0);
+        expect(email).not.toHaveBeenCalled();
+      } finally {
+        await db.prepare('DROP TRIGGER event_test_failure').run();
+      }
+      await Promise.all([send(body), send(body)]);
+      const allowed = await db
+        .prepare(
+          "SELECT id FROM users WHERE email IN ('coordinator@example.org','restricted@example.org','optout@example.org','emailonly@example.org')",
+        )
+        .all<{ id: number }>();
+      const calls = email.mock.calls.map(([, n]) => n);
+      expect(calls.map((n) => n.userId).sort()).toEqual(allowed.results.map((r) => r.id).sort());
+      for (const n of calls)
+        expect(n).toMatchObject({
+          entityType: 'task',
+          entityKey: `EVT-${id}-promotion`,
+          kind: 'assignment',
+          allowMinistryParticipant: true,
+          dedupeKey: `portal-event-ministry:${body.idempotency_key}:${n.userId}`,
+        });
+      if (tenantProfile.capabilities.emailNotifications) {
+        const gateway = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}));
+        const mailEnv: Env = {
+          ...env,
+          ENVIRONMENT: 'production',
+          EMAIL_API_ENDPOINT: tenantProfile.integrations.emailGateway.productionOrigin,
+          EMAIL_API_CLIENT_ID: tenantProfile.integrations.emailGateway.clientId,
+          EMAIL_FROM: tenantProfile.integrations.emailGateway.fromEmail,
+          EMAIL_API_SECRET: secret,
+        };
+        await db
+          .prepare(
+            "INSERT INTO email_delivery_preferences (user_id,hard_limit) SELECT id,0 FROM users WHERE email='coordinator@example.org'",
+          )
+          .run();
+        await db
+          .prepare(
+            "UPDATE user_notification_preferences SET assignment_email=0 WHERE user_id=(SELECT id FROM users WHERE email='optout@example.org')",
+          )
+          .run();
+        const statuses = await Promise.all(calls.map((n) => deliver(mailEnv, n)));
+        expect(statuses.map((entry) => entry.status).sort()).toEqual([
+          'accepted',
+          'accepted',
+          'skipped',
+          'suppressed',
+        ]);
+        expect(gateway).toHaveBeenCalledTimes(2);
+        const sentBodies = gateway.mock.calls.map(([, init]) => String(init?.body ?? ''));
+        expect(sentBodies.some((b) => b.includes('emailonly@example.org'))).toBe(true);
+        expect(sentBodies.some((b) => b.includes('restricted@example.org'))).toBe(true);
+      }
+    }, 30_000);
+
+    it.runIf(
+      tenantProfile.capabilities.portalAlerts && original.integrations?.portalAlerts?.endpoint,
+    )(
+      'rechecks participant membership and events.view before delivering a ministry alert',
+      async () => {
+        await routeMinistry();
+        env.TASK_ALERT_PUBLISHER_SECRET = secret;
+        expect(taskAlertPublisherConfigured(env)).toBe(true);
+        expect((await send(payload(1, null, false, 'promotion', 'Café'))).status).toBe(201);
+        // Revoking participant access dead-letters the non-member recipient; revoking events.view dead-letters the member too.
+        await db
+          .prepare(
+            "DELETE FROM task_participants WHERE user_id=(SELECT id FROM users WHERE email='restricted@example.org')",
+          )
+          .run();
+        await db.prepare("DELETE FROM user_permissions WHERE permission_key='events.view'").run();
+        const gateway = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}));
+        expect(await retryTaskAlertOutbox(env)).toEqual({ attempted: 1 });
+        expect(gateway).toHaveBeenCalledTimes(1);
+        const ministryOutbox = await db
+          .prepare(
+            "SELECT status FROM notification_outbox WHERE dedupe_key LIKE 'portal-event-ministry:%'",
+          )
+          .all<{ status: string }>();
+        expect(ministryOutbox.results).toEqual([
+          { status: 'dead_letter' },
+          { status: 'dead_letter' },
+        ]);
+      },
+      30_000,
+    );
+
     it('returns the exact saved status/body on replay after the task, routing and origin change', async () => {
       const first = await send(),
         raw = await first.text();

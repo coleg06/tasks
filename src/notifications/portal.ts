@@ -119,9 +119,50 @@ export async function deliverTaskAlertOutboxEvent(env: Env, event: TaskAlertOutb
   }
 }
 
+// Shared by the staged task receiver and both authorization checks during outbox retry.
+// Requires the users u, tasks t, projects p, workspace_members wm and project_members pm joins.
+export function taskAlertAccess(participantClause = '') {
+  return `t.archived_at IS NULL AND p.archived_at IS NULL
+       AND EXISTS (
+         SELECT 1 FROM effective_user_permissions view_up
+         WHERE view_up.user_id = u.id
+           AND view_up.permission_key IN ('tasks.view', 'tasks.personal', 'platform.admin')
+       )
+       AND (
+         (p.project_type = 'personal' AND p.personal_owner_user_id = u.id)
+         OR (p.project_type = 'shared' AND (
+           EXISTS (
+             SELECT 1 FROM effective_user_permissions shared_view_up
+             WHERE shared_view_up.user_id = u.id
+               AND shared_view_up.permission_key IN ('tasks.view', 'platform.admin')
+           ) AND (
+             p.visibility = 'workspace'
+             OR wm.role IN ('owner','admin')
+             OR pm.user_id IS NOT NULL
+             ${participantClause ? `OR (${participantClause})` : ''}
+             OR EXISTS (
+               SELECT 1 FROM effective_user_permissions manage_up
+               WHERE manage_up.user_id = u.id AND manage_up.permission_key = 'tasks.manage'
+             )
+           )
+         ))
+       )`;
+}
+
+export const ministryAlertPrefix = 'portal-event-ministry:';
+export const ministryAlertAccess = `EXISTS (
+  SELECT 1 FROM effective_user_permissions up WHERE up.user_id = u.id AND up.permission_key = 'events.view'
+)`;
+const ministryAccess = (alias: 'o' | 'notification_outbox') =>
+  `(${alias}.dedupe_key NOT GLOB '${ministryAlertPrefix}*' OR ${ministryAlertAccess})`;
+
 export async function retryTaskAlertOutbox(env: Env) {
   if (!taskAlertPublisherConfigured(env)) return { attempted: 0 };
   const participants = await participantsAvailable(env.DB);
+  const participantRule = (alias: 'o' | 'notification_outbox') =>
+    participants
+      ? `(${alias}.kind IN ('comment','mention') OR ${alias}.dedupe_key GLOB '${ministryAlertPrefix}*') AND ${participantAccess('u.id')}`
+      : '';
   await env.DB.prepare(
     `UPDATE notification_outbox
      SET status = 'pending', last_error = 'processing_timeout',
@@ -145,31 +186,8 @@ export async function retryTaskAlertOutbox(env: Env) {
          LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = u.id
          WHERE u.id = notification_outbox.user_id
            AND u.status = 'active' AND u.portal_db_id IS NOT NULL
-           AND t.archived_at IS NULL AND p.archived_at IS NULL
-           AND EXISTS (
-             SELECT 1 FROM effective_user_permissions view_up
-             WHERE view_up.user_id = u.id
-               AND view_up.permission_key IN ('tasks.view', 'tasks.personal', 'platform.admin')
-           )
-           AND (
-             (p.project_type = 'personal' AND p.personal_owner_user_id = u.id)
-             OR (p.project_type = 'shared' AND (
-               EXISTS (
-                 SELECT 1 FROM effective_user_permissions shared_view_up
-                 WHERE shared_view_up.user_id = u.id
-                   AND shared_view_up.permission_key IN ('tasks.view', 'platform.admin')
-               ) AND (
-                 p.visibility = 'workspace'
-                 OR wm.role IN ('owner','admin')
-                 OR pm.user_id IS NOT NULL
-             ${participants ? `OR (notification_outbox.kind IN ('comment','mention') AND ${participantAccess('u.id')})` : ''}
-                 OR EXISTS (
-                   SELECT 1 FROM effective_user_permissions manage_up
-                   WHERE manage_up.user_id = u.id AND manage_up.permission_key = 'tasks.manage'
-                 )
-               )
-             ))
-           )
+           AND ${taskAlertAccess(participantRule('notification_outbox'))}
+           AND ${ministryAccess('notification_outbox')}
        )`,
   ).run();
   const pending = await env.DB.prepare(
@@ -183,31 +201,8 @@ export async function retryTaskAlertOutbox(env: Env) {
      LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = u.id
      WHERE o.status IN ('pending','failed') AND o.available_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now')
        AND o.entity_type = 'task' AND u.status = 'active' AND u.portal_db_id IS NOT NULL
-       AND t.archived_at IS NULL AND p.archived_at IS NULL
-       AND EXISTS (
-         SELECT 1 FROM effective_user_permissions view_up
-         WHERE view_up.user_id = u.id
-           AND view_up.permission_key IN ('tasks.view', 'tasks.personal', 'platform.admin')
-       )
-       AND (
-         (p.project_type = 'personal' AND p.personal_owner_user_id = u.id)
-         OR (p.project_type = 'shared' AND (
-           EXISTS (
-             SELECT 1 FROM effective_user_permissions shared_view_up
-             WHERE shared_view_up.user_id = u.id
-               AND shared_view_up.permission_key IN ('tasks.view', 'platform.admin')
-           ) AND (
-             p.visibility = 'workspace'
-             OR wm.role IN ('owner','admin')
-             OR pm.user_id IS NOT NULL
-             ${participants ? `OR (o.kind IN ('comment','mention') AND ${participantAccess('u.id')})` : ''}
-             OR EXISTS (
-               SELECT 1 FROM effective_user_permissions manage_up
-               WHERE manage_up.user_id = u.id AND manage_up.permission_key = 'tasks.manage'
-             )
-           )
-         ))
-       )
+       AND ${taskAlertAccess(participantRule('o'))}
+       AND ${ministryAccess('o')}
      ORDER BY o.available_at, o.id LIMIT 50`,
   ).all<{
     id: number;

@@ -46,6 +46,7 @@ describe('event routing destinations', () => {
       'coordinator@example.org',
     ]);
     expect(intakeNotifyEmailsForMinistry('Café', vocabulary)).toEqual(['lead@example.org']);
+    expect(intakeNotifyEmailsForMinistry('constructor', vocabulary)).toEqual([]);
     expect(intakeNotifyEmailsForMinistry('Operations', vocabulary)).toEqual([]);
     expect(intakeNotifyEmailsForMinistry('Student Ministry', DEFAULT_EVENT_VOCABULARY)).toEqual([]);
   });

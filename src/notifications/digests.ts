@@ -41,7 +41,9 @@ export async function prepareDigestDetails(
   ];
   const participants =
     references.some(
-      (item) => item.entity_type === 'task' && (item.kind === 'comment' || item.kind === 'mention'),
+      (item) =>
+        item.entity_type === 'task' &&
+        (item.kind === 'comment' || item.kind === 'mention' || item.kind === 'assignment'),
     ) && (await participantsAvailable(env.DB));
   for (const item of references) {
     statements.push(
@@ -50,7 +52,13 @@ export async function prepareDigestDetails(
         userId,
         item.entity_type,
         item.entity_key,
-        participants && (item.kind === 'comment' || item.kind === 'mention'),
+        participants
+          ? item.kind === 'comment' || item.kind === 'mention'
+            ? true
+            : item.kind === 'assignment'
+              ? 'ministry'
+              : false
+          : false,
       ),
     );
     statements.push(
