@@ -1,16 +1,19 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { Env } from '../../src/env';
 import { dispatchDueTaskReminders } from '../../src/notifications/reminders';
+import { D1_SLOW_MS, D1_TEST_MS } from '../support/time-budgets';
 import { openWorkerdBindings, type WorkerdBindings } from './workerd-harness';
 
 let bindings: WorkerdBindings;
 beforeAll(async () => {
   bindings = await openWorkerdBindings();
-}, 120000);
+}, D1_SLOW_MS);
 afterAll(async () => {
   await bindings?.dispose();
-});
-it('applies 0031 and atomically claims and cancels inaccessible reminders in real D1', async () => {
+}, D1_TEST_MS);
+it('applies 0031 and atomically claims and cancels inaccessible reminders in real D1', {
+  timeout: D1_TEST_MS,
+}, async () => {
   const db = bindings.db;
   const user = await db
     .prepare("INSERT INTO users (email) VALUES ('d1-reminder@example.org') RETURNING id")
@@ -42,4 +45,4 @@ it('applies 0031 and atomically claims and cancels inaccessible reminders in rea
       .prepare("SELECT status FROM task_reminders WHERE reminder_key = 'd1-reminder'")
       .first(),
   ).toEqual({ status: 'cancelled' });
-}, 30_000);
+});

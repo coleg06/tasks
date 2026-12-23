@@ -26,6 +26,7 @@ import {
   type UserNotification,
 } from '../../src/notifications/email';
 import type { SqlDatabase, SqlStatement } from '../../src/platform/ports';
+import { D1_SLOW_MS, D1_SUITE, D1_TEST_MS } from '../support/time-budgets';
 
 function afterStatementRun(
   statement: SqlStatement,
@@ -51,7 +52,7 @@ export function describeEmailDelivery(
   label: string,
   open: () => Promise<{ db: SqlDatabase; dispose(): Promise<void> }>,
 ) {
-  describe(`email delivery on ${label}`, { timeout: 30_000 }, () => {
+  describe(`email delivery on ${label}`, D1_SUITE, () => {
     let backend: Awaited<ReturnType<typeof open>>;
     let env: Env;
     let userId: number;
@@ -190,11 +191,11 @@ export function describeEmailDelivery(
           projectId,
         );
       }
-    }, 120_000);
+    }, D1_SLOW_MS);
     afterAll(async () => {
       await backend?.dispose();
       vi.unstubAllGlobals();
-    });
+    }, D1_TEST_MS);
     beforeEach(async () => {
       vi.stubGlobal('fetch', gateway);
       gateway.mockClear();
@@ -224,7 +225,7 @@ export function describeEmailDelivery(
           "DELETE FROM user_permissions WHERE user_id = ? AND permission_key <> 'tasks.view'",
         ).bind(userId),
       ]);
-    });
+    }, D1_TEST_MS);
 
     it('registers email routes behind the real application authentication and CSRF boundary', async () => {
       const origin = 'https://tasks.example.org';

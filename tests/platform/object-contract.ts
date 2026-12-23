@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ObjectStore } from '../../src/platform/ports';
+import { D1_SLOW_MS, D1_SUITE, D1_TEST_MS } from '../support/time-budgets';
 
 export interface ObjectBackendHandle {
   store: ObjectStore;
@@ -12,16 +13,16 @@ async function readAll(stream: ReadableStream) {
 
 /** The behaviour src/events/api.ts relies on, run identically against every object store. */
 export function describeObjectContract(label: string, open: () => Promise<ObjectBackendHandle>) {
-  describe(`Object store contract: ${label}`, () => {
+  describe(`Object store contract: ${label}`, D1_SUITE, () => {
     let handle: ObjectBackendHandle;
     let store: ObjectStore;
     beforeAll(async () => {
       handle = await open();
       store = handle.store;
-    }, 120_000);
+    }, D1_SLOW_MS);
     afterAll(async () => {
       await handle?.dispose();
-    });
+    }, D1_TEST_MS);
 
     it('round-trips bytes with size, etag and a readable body stream', async () => {
       const bytes = new Uint8Array([0, 1, 2, 250, 251, 252, 255]);

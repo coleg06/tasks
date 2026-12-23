@@ -40,7 +40,18 @@ import type { Env } from '../env';
 import { mcpTaskViews, type TaskView, taskViewFilter } from '../tasks/views';
 import { agileSchemaAvailable } from './agile-schema';
 import { participantAccess, participantsAvailable } from './task-participants';
+import {
+  boardLocations,
+  D1_PROJECT_ACCESS,
+  D1_PROJECT_EDIT_ACCESS,
+  type Placement,
+  placementColumns,
+  projectTask,
+  taskProjectAccess,
+} from './task-placements';
 import { taskPlanningAvailable } from './task-planning-schema';
+
+export { D1_PROJECT_ACCESS, D1_PROJECT_EDIT_ACCESS } from './task-placements';
 
 export type D1TaskBackendReads = TaskReadBackend;
 
@@ -68,6 +79,10 @@ export const D1_TASK_CAPABILITIES = {
 } as const satisfies TaskDomainCapabilities;
 
 export type D1TaskRow = {
+  home_access?: number;
+  home_edit?: number;
+  placements_json?: string;
+  placements?: Placement[];
   parent_key?: string | null;
   parent_seq?: number | null;
   parent_title?: string | null;
@@ -319,74 +334,27 @@ export function d1TaskColumns(planning: boolean, attachments = false, agile = fa
   }`;
 }
 
-/** Kept byte-for-byte equivalent to the authorization clause used by the legacy handlers. */
-export const D1_PROJECT_ACCESS = `EXISTS (
-  SELECT 1 FROM workspace_members access_wm
-  WHERE access_wm.workspace_id = p.workspace_id AND access_wm.user_id = ?
-    AND (
-      (p.project_type = 'personal' AND p.personal_owner_user_id = access_wm.user_id)
-      OR (p.project_type = 'shared' AND (
-        EXISTS (
-          SELECT 1 FROM effective_user_permissions shared_view_up
-          WHERE shared_view_up.user_id = access_wm.user_id
-            AND shared_view_up.permission_key IN ('tasks.view', 'platform.admin')
-        ) AND (
-          p.visibility = 'workspace'
-          OR access_wm.role IN ('owner', 'admin')
-          OR EXISTS (
-            SELECT 1 FROM effective_user_permissions access_up
-            WHERE access_up.user_id = access_wm.user_id
-              AND access_up.permission_key = 'tasks.manage'
-          )
-          OR EXISTS (
-            SELECT 1 FROM project_members access_pm
-            WHERE access_pm.project_id = p.id AND access_pm.user_id = access_wm.user_id
-          )
-        )
-      ))
-    )
-)`;
-
 // Only for direct references. Project directories, list filters and edit gates stay project-scoped.
-export function taskAccessClause(userId: number, participants: boolean, project = true) {
+export function taskAccessClause(
+  userId: number,
+  participants: boolean,
+  project = true,
+  placements = false,
+) {
   if (!project)
     return participants
       ? { sql: participantAccess('?'), bindings: [userId] }
       : { sql: '0', bindings: [] };
+  const access = taskProjectAccess(placements);
   return participants
-    ? { sql: `(${D1_PROJECT_ACCESS} OR ${participantAccess('?')})`, bindings: [userId, userId] }
-    : { sql: D1_PROJECT_ACCESS, bindings: [userId] };
+    ? { sql: `(${access} OR ${participantAccess('?')})`, bindings: [userId, userId] }
+    : { sql: access, bindings: [userId] };
 }
 
-export async function singleTaskAccess(db: Env['DB'], userId: number) {
+export async function singleTaskAccess(db: Env['DB'], userId: number, placements = false) {
   const enabled = await participantsAvailable(db);
-  return { enabled, ...taskAccessClause(userId, enabled) };
+  return { enabled, ...taskAccessClause(userId, enabled, true, placements) };
 }
-
-/** Kept byte-for-byte equivalent to the edit clause used by the legacy handlers. */
-export const D1_PROJECT_EDIT_ACCESS = `EXISTS (
-  SELECT 1 FROM workspace_members edit_wm
-  LEFT JOIN project_members edit_pm
-    ON edit_pm.project_id = p.id AND edit_pm.user_id = edit_wm.user_id
-  WHERE edit_wm.workspace_id = p.workspace_id AND edit_wm.user_id = ?
-    AND (
-      (p.project_type = 'personal' AND p.personal_owner_user_id = edit_wm.user_id)
-      OR (p.project_type = 'shared' AND (
-        EXISTS (
-          SELECT 1 FROM effective_user_permissions shared_edit_view_up
-          WHERE shared_edit_view_up.user_id = edit_wm.user_id
-            AND shared_edit_view_up.permission_key IN ('tasks.view', 'platform.admin')
-        ) AND (
-          edit_wm.role IN ('owner', 'admin')
-          OR edit_pm.role IN ('owner', 'editor')
-          OR EXISTS (
-            SELECT 1 FROM effective_user_permissions edit_up
-            WHERE edit_up.user_id = edit_wm.user_id AND edit_up.permission_key = 'tasks.manage'
-          )
-        )
-      ))
-    )
-)`;
 
 export function parseD1Json(value: string | null | undefined): Record<string, unknown> {
   if (!value) return {};
@@ -465,6 +433,7 @@ export function publicD1Task(row: D1TaskRow, includeContent = false, userId?: nu
     subtaskCount: row.subtask_count ?? 0,
     completedSubtaskCount: row.completed_subtask_count ?? 0,
     manualSortKey: row.manual_sort_key ?? null,
+    ...(row.placements ? { placements: row.placements } : {}),
     ...(row.issue_type === undefined
       ? {}
       : {
@@ -656,21 +625,33 @@ function taskRecord(row: D1TaskRow, userId?: number): TaskRecord {
             : {}),
         }),
     taskTypes,
-    projects: [
-      {
-        reference: row.project_key,
-        key: row.project_key,
-        name: row.project_name,
-        description: row.project_description ?? null,
-        workspace: {
-          reference: row.workspace_key,
-          key: row.workspace_key,
-          name: row.workspace_name,
-        },
-        ...(row.project_visibility ? { visibility: row.project_visibility } : {}),
-        ...(row.project_type ? { kind: row.project_type } : {}),
-      },
-    ],
+    projects: row.placements
+      ? row.placements.map((x) => ({
+          reference: x.key,
+          key: x.key,
+          name: x.name,
+          description: null,
+          workspace: {
+            reference: row.workspace_key,
+            key: row.workspace_key,
+            name: row.workspace_name,
+          },
+        }))
+      : [
+          {
+            reference: row.project_key,
+            key: row.project_key,
+            name: row.project_name,
+            description: row.project_description ?? null,
+            workspace: {
+              reference: row.workspace_key,
+              key: row.workspace_key,
+              name: row.workspace_name,
+            },
+            ...(row.project_visibility ? { visibility: row.project_visibility } : {}),
+            ...(row.project_type ? { kind: row.project_type } : {}),
+          },
+        ],
     ...(source ? { source } : {}),
     metadata,
   };
@@ -877,9 +858,15 @@ function projectKey(reference: string) {
  * transactions, audit records, and notification outbox semantics move together.
  */
 export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBackendReads {
-  readonly capabilities = D1_TASK_CAPABILITIES;
-
-  constructor(private readonly db: Env['DB']) {}
+  readonly capabilities: TaskDomainCapabilities;
+  constructor(
+    private readonly db: Env['DB'],
+    private readonly placements = false,
+  ) {
+    this.capabilities = placements
+      ? { ...D1_TASK_CAPABILITIES, projectCardinality: 'multiple' }
+      : D1_TASK_CAPABILITIES;
+  }
 
   resolveTaskReference(reference: string, context: TaskAccessContext) {
     return this.resolveReference(reference, context, true);
@@ -897,11 +884,16 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     const userId = await this.userId(context);
     if (!userId) return { outcome: 'not-found' as const };
     const access = allowParticipants
-      ? await singleTaskAccess(this.db, userId)
-      : taskAccessClause(userId, false);
+      ? await singleTaskAccess(this.db, userId, this.placements)
+      : taskAccessClause(userId, false, true, this.placements);
     const trimmed = reference.trim();
     const agile = await agileSchemaAvailable(this.db);
-    const keyColumns = agile ? 't.id, t.task_key, t.seq, t.issue_key' : 't.id, t.task_key, t.seq';
+    const keyColumns =
+      agile && this.placements
+        ? `t.id,t.task_key,t.seq,${D1_PROJECT_ACCESS} AS home_access,t.issue_key`
+        : agile
+          ? 't.id, t.task_key, t.seq, t.issue_key'
+          : 't.id, t.task_key, t.seq';
     let row = await this.db
       .prepare(
         `SELECT ${keyColumns} FROM tasks t
@@ -910,8 +902,8 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
            AND ${access.sql}
          LIMIT 1`,
       )
-      .bind(trimmed, ...access.bindings)
-      .first<Pick<D1TaskRow, 'id' | 'seq' | 'task_key' | 'issue_key'>>();
+      .bind(...(agile && this.placements ? [userId] : []), trimmed, ...access.bindings)
+      .first<Pick<D1TaskRow, 'id' | 'seq' | 'task_key' | 'issue_key' | 'home_access'>>();
     if (!row && agile && ISSUE_KEY_PATTERN.test(trimmed)) {
       const upperKey = trimmed.toUpperCase();
       row = await this.db
@@ -926,11 +918,16 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
              )
            )
              AND t.archived_at IS NULL AND p.archived_at IS NULL
-             AND ${access.sql}
+             AND ${this.placements ? D1_PROJECT_ACCESS : access.sql}
            LIMIT 1`,
         )
-        .bind(upperKey, upperKey, ...access.bindings)
-        .first<Pick<D1TaskRow, 'id' | 'seq' | 'task_key' | 'issue_key'>>();
+        .bind(
+          ...(this.placements ? [userId] : []),
+          upperKey,
+          upperKey,
+          ...(this.placements ? [userId] : access.bindings),
+        )
+        .first<Pick<D1TaskRow, 'id' | 'seq' | 'task_key' | 'issue_key' | 'home_access'>>();
     }
     const sequence = /^(?:T-)?([1-9][0-9]*)$/i.exec(trimmed)?.[1];
     if (!row && sequence) {
@@ -942,18 +939,20 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
              AND ${access.sql}
            LIMIT 1`,
         )
-        .bind(Number(sequence), ...access.bindings)
-        .first<Pick<D1TaskRow, 'id' | 'seq' | 'task_key' | 'issue_key'>>();
+        .bind(...(agile && this.placements ? [userId] : []), Number(sequence), ...access.bindings)
+        .first<Pick<D1TaskRow, 'id' | 'seq' | 'task_key' | 'issue_key' | 'home_access'>>();
     }
     if (!row) return { outcome: 'not-found' as const };
-    const aliases = agile
-      ? (
-          await this.db
-            .prepare('SELECT alias FROM task_key_aliases WHERE task_id = ? ORDER BY created_at')
-            .bind(row.id)
-            .all<{ alias: string }>()
-        ).results.map((entry) => entry.alias)
-      : [];
+    if (row.home_access === 0) row.issue_key = null;
+    const aliases =
+      agile && row.home_access !== 0
+        ? (
+            await this.db
+              .prepare('SELECT alias FROM task_key_aliases WHERE task_id = ? ORDER BY created_at')
+              .bind(row.id)
+              .all<{ alias: string }>()
+          ).results.map((entry) => entry.alias)
+        : [];
     return { outcome: 'resolved' as const, reference: taskReference(row, aliases) };
   }
 
@@ -1002,7 +1001,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       });
       const batches = await this.db.batch<D1TaskRow>(statements);
       return batches.flatMap(({ results }) =>
-        results.map((row) => publicD1Task(row, false, userId)),
+        results.map((row) => publicD1Task(projectTask(row, query.project), false, userId)),
       );
     }
     let today: string | undefined;
@@ -1051,7 +1050,10 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       agileSchemaAvailable(this.db),
     ]);
     const epicIssues =
-      !detail.participantOnly && agile && detail.task.issue_type === 'epic'
+      !detail.participantOnly &&
+      detail.task.home_access !== 0 &&
+      agile &&
+      detail.task.issue_type === 'epic'
         ? (
             await this.db
               .prepare(`SELECT ${d1TaskColumns(false, attachmentsAvailable, agile)}
@@ -1066,7 +1068,10 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
           ).results
         : null;
     const epicProgress =
-      !detail.participantOnly && agile && detail.task.issue_type === 'epic'
+      !detail.participantOnly &&
+      detail.task.home_access !== 0 &&
+      agile &&
+      detail.task.issue_type === 'epic'
         ? await this.db
             .prepare(
               `SELECT
@@ -1085,14 +1090,34 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
               completedPoints: number | null;
             }>()
         : null;
-    const aliases = agile
-      ? (
+    const aliases =
+      agile && detail.task.home_access !== 0
+        ? (
+            await this.db
+              .prepare('SELECT alias FROM task_key_aliases WHERE task_id = ? ORDER BY created_at')
+              .bind(detail.task.id)
+              .all<{ alias: string }>()
+          ).results.map((entry) => entry.alias)
+        : undefined;
+    const subtasks = detail.participantOnly
+      ? []
+      : (
           await this.db
-            .prepare('SELECT alias FROM task_key_aliases WHERE task_id = ? ORDER BY created_at')
-            .bind(detail.task.id)
-            .all<{ alias: string }>()
-        ).results.map((entry) => entry.alias)
-      : undefined;
+            .prepare(`SELECT ${d1TaskColumns(false, attachmentsAvailable, agile)}${this.placements ? placementColumns : ''}
+          FROM tasks t JOIN projects p ON p.id = t.project_id
+          JOIN workspaces w ON w.id = p.workspace_id
+          LEFT JOIN users u ON u.id = t.assignee_user_id
+          JOIN users creator ON creator.id = t.created_by_user_id
+          WHERE t.parent_task_id = ? AND t.archived_at IS NULL
+          ${this.placements ? `AND ${taskProjectAccess(true)}` : ''}
+          ORDER BY t.manual_sort_key IS NULL, t.manual_sort_key, t.sort_key`)
+            .bind(
+              ...(this.placements ? [userId, userId, userId, userId] : []),
+              detail.task.id,
+              ...(this.placements ? [userId] : []),
+            )
+            .all<D1TaskRow>()
+        ).results.map((row) => publicD1Task(projectTask(row), false, userId));
     return {
       task: {
         ...publicD1Task(detail.task, !detail.participantOnly, userId),
@@ -1108,20 +1133,13 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
               },
             }
           : {}),
-        subtasks: detail.participantOnly
-          ? []
-          : (
-              await this.db
-                .prepare(`SELECT ${d1TaskColumns(false, attachmentsAvailable, agile)}
-          FROM tasks t JOIN projects p ON p.id = t.project_id
-          JOIN workspaces w ON w.id = p.workspace_id
-          LEFT JOIN users u ON u.id = t.assignee_user_id
-          JOIN users creator ON creator.id = t.created_by_user_id
-          WHERE t.parent_task_id = ? AND t.archived_at IS NULL
-          ORDER BY t.manual_sort_key IS NULL, t.manual_sort_key, t.sort_key`)
-                .bind(detail.task.id)
-                .all<D1TaskRow>()
-            ).results.map((row) => publicD1Task(row, false, userId)),
+        subtasks,
+        ...(detail.task.home_access === 0
+          ? {
+              subtaskCount: subtasks.length,
+              completedSubtaskCount: subtasks.filter((task) => task.status === 'done').length,
+            }
+          : {}),
         attachments:
           !detail.participantOnly && attachmentsAvailable
             ? (
@@ -1236,7 +1254,11 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       agileSchemaAvailable(this.db),
     ]);
     const statement = this.taskRowsStatement(query, userId, page, planning, attachments, agile);
-    return statement ? (await statement.all<D1TaskRow>()).results : [];
+    return statement
+      ? (await statement.all<D1TaskRow>()).results.map((row) =>
+          projectTask(row, query.project ? projectKey(query.project) : undefined),
+        )
+      : [];
   }
 
   private taskRowsStatement(
@@ -1247,15 +1269,22 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     attachments: boolean,
     agile = false,
   ) {
-    const clauses = [D1_PROJECT_ACCESS];
+    const scoped = this.placements && Boolean(query.project);
+    const clauses = [
+      scoped ? D1_PROJECT_ACCESS.replace(/\bp\./g, 'board.') : taskProjectAccess(this.placements),
+    ];
     const values: unknown[] = [userId];
     if (!query.includeArchived) {
       clauses.unshift('t.archived_at IS NULL', 'p.archived_at IS NULL');
     }
 
     if (query.project) {
-      clauses.push('p.project_key = ?');
-      values.push(projectKey(query.project));
+      const boardKey = projectKey(query.project);
+      if (scoped) values.unshift(boardKey, boardKey);
+      else {
+        clauses.push('p.project_key = ?');
+        values.push(boardKey);
+      }
     }
     if (tenantProfile.capabilities.hideAgentTasks && query.hideAgentTasks) {
       clauses.push(
@@ -1323,10 +1352,25 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
         values.push(tenantProfile.agent.email);
       }
     }
-    if (query.parent === null) clauses.push('t.parent_task_id IS NULL');
-    else if (query.parent !== undefined) {
-      clauses.push('t.parent_task_id = (SELECT id FROM tasks WHERE task_key = ?)');
-      values.push(query.parent);
+    if (this.placements && (query.sprint || query.epic || query.sort === 'backlog')) {
+      clauses.push(scoped ? 'board.id=t.project_id' : D1_PROJECT_ACCESS);
+      if (!scoped) values.push(userId);
+    }
+    if (query.parent === null) {
+      if (scoped) clauses.push('loc.parent_task_id IS NULL');
+      else if (this.placements) {
+        clauses.push(`(t.parent_task_id IS NULL OR NOT ${D1_PROJECT_ACCESS})`);
+        values.push(userId);
+      } else clauses.push('t.parent_task_id IS NULL');
+    } else if (query.parent !== undefined) {
+      if (this.placements) {
+        clauses.push(`t.parent_task_id IN (SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id
+       WHERE t.task_key=? AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${taskProjectAccess(true)})`);
+        values.push(query.parent, userId);
+      } else {
+        clauses.push('t.parent_task_id = (SELECT id FROM tasks WHERE task_key = ?)');
+        values.push(query.parent);
+      }
     }
     if (query.tags?.length) {
       for (const tag of query.tags) {
@@ -1381,6 +1425,9 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       }
     }
     if (query.search) {
+      const issueAccess = this.placements
+        ? `EXISTS(SELECT 1 FROM projects p WHERE p.id=t.project_id AND ${D1_PROJECT_ACCESS}) AND `
+        : '';
       const trimmedSearch = query.search.trim();
       const seqMatch = /^T-([1-9][0-9]*)$/i.exec(trimmedSearch);
       const escaped = trimmedSearch
@@ -1390,15 +1437,28 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       if (agile && seqMatch?.[1]) {
         const upperKey = trimmedSearch.toUpperCase();
         clauses.push(
-          `(t.seq = ? OR t.issue_key = ? OR EXISTS (SELECT 1 FROM task_key_aliases a WHERE a.task_id = t.id AND a.alias = ? COLLATE NOCASE) OR t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')`,
+          `(t.seq = ? OR (${issueAccess}(t.issue_key = ? OR EXISTS (SELECT 1 FROM task_key_aliases a WHERE a.task_id = t.id AND a.alias = ? COLLATE NOCASE))) OR t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')`,
         );
-        values.push(Number(seqMatch[1]), upperKey, upperKey, `%${escaped}%`, `%${escaped}%`);
+        values.push(
+          Number(seqMatch[1]),
+          ...(this.placements ? [userId] : []),
+          upperKey,
+          upperKey,
+          `%${escaped}%`,
+          `%${escaped}%`,
+        );
       } else if (agile && ISSUE_KEY_PATTERN.test(trimmedSearch)) {
         const upperKey = trimmedSearch.toUpperCase();
         clauses.push(
-          `(t.issue_key = ? OR EXISTS (SELECT 1 FROM task_key_aliases a WHERE a.task_id = t.id AND a.alias = ? COLLATE NOCASE) OR t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')`,
+          `((${issueAccess}(t.issue_key = ? OR EXISTS (SELECT 1 FROM task_key_aliases a WHERE a.task_id = t.id AND a.alias = ? COLLATE NOCASE))) OR t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')`,
         );
-        values.push(upperKey, upperKey, `%${escaped}%`, `%${escaped}%`);
+        values.push(
+          ...(this.placements ? [userId] : []),
+          upperKey,
+          upperKey,
+          `%${escaped}%`,
+          `%${escaped}%`,
+        );
       } else {
         clauses.push("(t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')");
         const rawEscaped = query.search
@@ -1417,7 +1477,9 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       ? `CASE WHEN t.due_time IS NULL THEN 0 ELSE 1 END, t.due_time ASC, COALESCE(t.due_timezone, ''), CASE WHEN t.due_time IS NOT NULL THEN t.seq END DESC,`
       : '';
     const orderBy: Record<string, string> = {
-      manual: 't.manual_sort_key IS NULL, t.manual_sort_key, t.sort_key',
+      manual: scoped
+        ? 'loc.manual_sort_key IS NULL, loc.manual_sort_key, t.sort_key,t.id'
+        : 't.manual_sort_key IS NULL, t.manual_sort_key, t.sort_key',
       ...(agile
         ? { backlog: 't.backlog_rank IS NULL, t.backlog_rank, t.sort_key, t.seq ASC' }
         : {}),
@@ -1443,14 +1505,16 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     const calendar = query.view === 'today' || query.view === 'upcoming';
     const rowOrder = page
       ? 't.seq DESC'
-      : calendar
-        ? `t.due_date ASC, ${timeOrder} t.seq ASC, t.task_key ASC`
-        : (selectedOrder ?? defaultOrder);
+      : scoped && (!query.sort || query.sort === 'manual')
+        ? orderBy.manual
+        : calendar
+          ? `t.due_date ASC, ${timeOrder} t.seq ASC, t.task_key ASC`
+          : (selectedOrder ?? defaultOrder);
     return this.db
       .prepare(
-        `SELECT ${d1TaskColumns(planning, attachments, agile)}
-           FROM tasks t
-           JOIN projects p ON p.id = t.project_id
+        `SELECT ${d1TaskColumns(planning, attachments, agile)}${this.placements ? placementColumns : ''}
+           FROM ${scoped ? `${boardLocations('key')} JOIN projects board ON board.id=loc.project_id` : 'tasks t'}
+           JOIN projects p ON p.id=t.project_id
            JOIN workspaces w ON w.id = p.workspace_id
            LEFT JOIN users u ON u.id = t.assignee_user_id
            JOIN users creator ON creator.id = t.created_by_user_id
@@ -1458,7 +1522,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
            ORDER BY ${rowOrder}
            LIMIT ${queryLimit}`,
       )
-      .bind(...values);
+      .bind(...(this.placements ? [userId, userId, userId, userId] : []), ...values);
   }
 
   private async taskDetail(
@@ -1471,10 +1535,10 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       taskAttachmentsAvailable(this.db),
       agileSchemaAvailable(this.db),
     ]);
-    const access = await singleTaskAccess(this.db, userId);
+    const access = await singleTaskAccess(this.db, userId, this.placements);
     const task = await this.db
       .prepare(
-        `SELECT ${d1TaskColumns(planning, attachments, agile)}, t.source_content_json, ${D1_PROJECT_ACCESS} AS project_access
+        `SELECT ${d1TaskColumns(planning, attachments, agile)}, t.source_content_json, ${taskProjectAccess(this.placements)} AS project_access${this.placements ? placementColumns : ''}
          FROM tasks t
          JOIN projects p ON p.id = t.project_id
          JOIN workspaces w ON w.id = p.workspace_id
@@ -1483,9 +1547,15 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
          WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL
            AND ${access.sql}`,
       )
-      .bind(userId, reference, ...access.bindings)
+      .bind(
+        userId,
+        ...(this.placements ? [userId, userId, userId, userId] : []),
+        reference,
+        ...access.bindings,
+      )
       .first<D1TaskRow & { project_access: number }>();
     if (!task) return null;
+    projectTask(task);
     const participantOnly = task.project_access === 0;
     // Neither representation may expose related tasks, attachment metadata or raw importer data.
     if (participantOnly) {
@@ -1507,14 +1577,16 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
         source_system: null,
       });
     }
-    const editAccess = await this.db
-      .prepare(
-        `SELECT p.id, p.workspace_id, p.project_key, p.project_type, p.personal_owner_user_id
+    const editAccess = task.placements
+      ? task.placements.some((x) => x.canEdit)
+      : await this.db
+          .prepare(
+            `SELECT p.id, p.workspace_id, p.project_key, p.project_type, p.personal_owner_user_id
          FROM projects p
          WHERE p.project_key = ? AND p.archived_at IS NULL AND ${D1_PROJECT_EDIT_ACCESS}`,
-      )
-      .bind(task.project_key, userId)
-      .first<{ id: number }>();
+          )
+          .bind(task.project_key, userId)
+          .first<{ id: number }>();
     const participants =
       access.enabled && task.project_type === 'shared'
         ? (
@@ -1525,7 +1597,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
           FROM task_participants tp JOIN users u ON u.id=tp.user_id
           LEFT JOIN active_task_participants active ON active.task_id=tp.task_id AND active.user_id=tp.user_id
           WHERE tp.task_id=? AND (active.user_id IS NOT NULL OR ?=1) ORDER BY name,u.email`)
-              .bind(task.id, editAccess ? 1 : 0)
+              .bind(task.id, (task.home_edit ?? editAccess) ? 1 : 0)
               .all<{ id: number; name: string; email: string; active: number }>()
           ).results
         : undefined;
@@ -1590,7 +1662,25 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       canManageComments: Boolean(commentManageAccess?.allowed),
       ...(comments ? { comments } : {}),
       ...(activity
-        ? { activity: participantOnly ? activity.map(participantEvent) : activity }
+        ? {
+            activity:
+              participantOnly || task.home_access === 0
+                ? activity.map(participantEvent)
+                : this.placements
+                  ? activity.map((event) => {
+                      const fields = parseD1Json(event.changes_json);
+                      for (const field of [
+                        'projectKey',
+                        'sectionKey',
+                        'sprintKey',
+                        'epicKey',
+                        'parentTaskKey',
+                      ])
+                        delete fields[field];
+                      return { ...event, changes_json: JSON.stringify(fields) };
+                    })
+                  : activity,
+          }
         : {}),
     };
   }
@@ -1600,7 +1690,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     return (
       await this.db
         .prepare(
-          `SELECT p.color,p.icon,(SELECT parent.project_key FROM projects parent WHERE parent.id=p.parent_project_id) AS parent_project_key, EXISTS(SELECT 1 FROM user_project_favorites f WHERE f.project_id=p.id AND f.user_id=wm.user_id) AS is_favorite, p.project_key, p.name, p.description, p.visibility, p.project_type,
+          `SELECT p.color,p.icon,(SELECT parent.project_key FROM projects parent WHERE parent.id=p.parent_project_id ${this.placements ? `AND parent.archived_at IS NULL AND ${D1_PROJECT_ACCESS.replace(/\bp\./g, 'parent.').replace('?', 'wm.user_id')}` : ''}) AS parent_project_key, EXISTS(SELECT 1 FROM user_project_favorites f WHERE f.project_id=p.id AND f.user_id=wm.user_id) AS is_favorite, p.project_key, p.name, p.description, p.visibility, p.project_type,
              p.personal_owner_user_id,
              ${
                agile

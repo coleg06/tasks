@@ -1,9 +1,12 @@
 import { readdirSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { effectiveMigrationsDirectory } from '../support/migrations';
+import { D1_SLOW_MS } from '../support/time-budgets';
 import { openWorkerdBindings } from './workerd-harness';
 
-it('keeps migrated D1 state and bucket writes private to each binding', async () => {
+it('keeps migrated D1 state and bucket writes private to each binding', {
+  timeout: D1_SLOW_MS,
+}, async () => {
   const names = readdirSync(effectiveMigrationsDirectory())
     .filter((name) => name.endsWith('.sql'))
     .sort();
@@ -29,4 +32,4 @@ it('keeps migrated D1 state and bucket writes private to each binding', async ()
   } finally {
     await first.dispose();
   }
-}, 120_000);
+});

@@ -10,8 +10,13 @@ import { tenantProfile } from '../shared/tenant-profile';
 import { app } from '../src/app';
 import { signSession } from '../src/auth/session';
 import type { Env } from '../src/env';
+import { deliverTaskWebhooks } from '../src/integrations/webhooks';
 import { registerTasksMcpTools } from '../src/mcp/tools';
+import { prepareDigestDetails } from '../src/notifications/digests';
+import { canReceiveTaskNotification } from '../src/notifications/email';
+import { taskAlertAccess } from '../src/notifications/portal';
 import { D1TaskReadBackend } from '../src/persistence/d1-task-backend';
+import { publishInvalidation } from '../src/realtime/api';
 import { effectiveMigrationsDirectory } from './support/migrations';
 import { testOrigins } from './support/origins';
 
@@ -50,8 +55,7 @@ function d1Adapter(database: DatabaseSync): Env['DB'] {
     const statement = database.prepare(sql);
     let values: unknown[] = [];
     const execute = (): Result => {
-      const trimmed = sql.trimStart();
-      if (/^(?:SELECT|PRAGMA|EXPLAIN)\b/i.test(trimmed)) {
+      if (statement.columns().length) {
         return {
           success: true,
           meta: { changes: 0 },
@@ -210,7 +214,11 @@ async function createFixture(options: { maxMigration?: string } = {}) {
         headers.set('Content-Type', 'application/json');
       }
     }
-    return app.request(`${testOrigins.development}${path}`, { ...init, headers }, env);
+    return app.request(`${testOrigins.development}${path}`, { ...init, headers }, env, {
+      waitUntil: () => {},
+      passThroughOnException: () => {},
+      props: {},
+    });
   }
 
   async function agentApi(
@@ -224,7 +232,11 @@ async function createFixture(options: { maxMigration?: string } = {}) {
     if (init.body && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
-    return app.request(`${testOrigins.development}${path}`, { ...init, headers }, env);
+    return app.request(`${testOrigins.development}${path}`, { ...init, headers }, env, {
+      waitUntil: () => {},
+      passThroughOnException: () => {},
+      props: {},
+    });
   }
 
   return { rawDb, env, admin, workspace, browser, agentApi };
@@ -967,7 +979,7 @@ describe('Jira-like projects, sprints, backlogs, epics, and issue workflows', ()
         defaultProjectKey: tenantProfile.defaultProjectKey,
         agent: tenantProfile.agent,
       },
-      backend: new D1TaskReadBackend(env.DB),
+      backend: new D1TaskReadBackend(env.DB, true),
       access: {
         identity: {
           principal: {
@@ -1033,6 +1045,41 @@ describe('Jira-like projects, sprints, backlogs, epics, and issue workflows', ()
       idempotencyKey: 'mcp-sprint-delete-2',
     })) as { ok: boolean; deletedSprintKey: string };
     expect(deleted).toEqual({ ok: true, deletedSprintKey: planned2.sprint.key });
+    env.FEATURE_MODULES = 'tasks,projects,placements';
+    const response = await browser('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: 'Multi-project task',
+        projectKey: 'MCP',
+        description: '',
+        status: 'not_started',
+        priority: null,
+        effort: null,
+        assigneeEmail: null,
+        dueDate: null,
+        taskTypes: [],
+      }),
+    });
+    const { task } = (await response.json()) as { task: { key: string } };
+    const input = { task: task.key, projectKey: tenantProfile.defaultProjectKey };
+    for (const [index, action] of ['add', 'move', 'remove'].entries()) {
+      expect(
+        await invoke('task_placement', {
+          ...input,
+          action,
+          version: index + 1,
+          idempotencyKey: `placement-${action}`,
+        }),
+      ).toMatchObject({ version: index + 2 });
+      expect(await invoke('task_get', { task: task.key })).toMatchObject({
+        task: {
+          placements:
+            action === 'remove'
+              ? [expect.objectContaining({ home: true })]
+              : expect.arrayContaining([expect.objectContaining({ home: false })]),
+        },
+      });
+    }
   });
 
   it('covers review hardening: backlog rank safety, legacy subtask healing, concurrent completion, prefixless move, and M1/M2/M10', async () => {
@@ -1318,4 +1365,760 @@ describe('Jira-like projects, sprints, backlogs, epics, and issue workflows', ()
         .run(sp.key),
     ).not.toThrow();
   });
+});
+
+async function placementFixture() {
+  const fixture = await createFixture();
+  const { browser, rawDb, env, admin } = fixture;
+  env.FEATURE_MODULES = 'tasks,projects,placements';
+  const write = (
+    path: string,
+    data: unknown,
+    method = 'POST',
+    headers: Record<string, string> = {},
+  ) => browser(path, { method, headers, body: JSON.stringify(data) });
+  for (const key of ['ORIGIN', 'BOARD', 'EXTRA']) {
+    expect(
+      (await write('/api/projects', { key, name: `${key} project`, visibility: 'private' })).status,
+    ).toBe(201);
+  }
+  const section = async (project: string) =>
+    (
+      (await (
+        await write(`/api/projects/${project}/sections`, { name: `${project} section` })
+      ).json()) as { section: { key: string } }
+    ).section.key;
+  expect((await write('/api/projects/ORIGIN', { issuePrefix: 'HIDDEN' }, 'PATCH')).ok).toBe(true);
+  const home = await section('ORIGIN');
+  const target = await section('BOARD');
+  const create = async (
+    projectKey: string,
+    title: string,
+    fields: Record<string, unknown> = {},
+  ) => {
+    const response = await write('/api/tasks', {
+      projectKey,
+      title,
+      description: '',
+      status: 'not_started',
+      priority: null,
+      effort: null,
+      assigneeEmail: null,
+      dueDate: '2030-04-05',
+      taskTypes: [],
+      ...fields,
+    });
+    expect(response.status).toBe(201);
+    return ((await response.json()) as { task: { key: string } }).task.key;
+  };
+  const key = await create('ORIGIN', 'Shared item', { sectionKey: home });
+  rawDb.prepare('UPDATE tasks SET assignee_user_id=? WHERE task_key=?').run(admin.id, key);
+  const path = `/api/tasks/${key}`;
+  const place = (
+    action: string,
+    version: number,
+    fields: Record<string, unknown> = {},
+    projectKey = 'BOARD',
+  ) =>
+    write(`${path}/placements`, { action, projectKey, ...fields }, 'POST', {
+      'If-Match': `"${version}"`,
+      'Idempotency-Key': `placement-${version}-${action}-${projectKey}`,
+    });
+  const restrict = (role = 'editor') => {
+    rawDb.exec(`UPDATE workspace_members SET role='member' WHERE user_id=${admin.id};
+      DELETE FROM user_permissions WHERE user_id=${admin.id} AND permission_key='tasks.manage';
+      DELETE FROM project_members WHERE user_id=${admin.id} AND project_id IN (SELECT id FROM projects WHERE project_key IN ('ORIGIN','EXTRA'));`);
+    rawDb
+      .prepare(
+        "UPDATE project_members SET role=? WHERE user_id=? AND project_id=(SELECT id FROM projects WHERE project_key='BOARD')",
+      )
+      .run(role, admin.id);
+  };
+  const list = async (query: string) =>
+    (
+      (await (await browser(`/api/tasks?${query}`)).json()) as {
+        tasks: { key: string; section: { key: string } | null; manualSortKey: string | null }[];
+      }
+    ).tasks;
+  return { ...fixture, place, write, path, key, home, target, create, restrict, list };
+}
+
+describe('task placements', () => {
+  it('projects one row per task and scopes section and order to the selected board', async () => {
+    const { place, home, target, list, key, browser, path, env } = await placementFixture();
+    expect((await place('add', 1, { sectionKey: target })).status).toBe(200);
+    expect((await place('add', 1, { sectionKey: target })).headers.get('X-Idempotent-Replay')).toBe(
+      'true',
+    );
+    expect((await place('add', 2, {}, 'EXTRA')).status).toBe(200);
+    for (const query of [
+      'view=mine',
+      'view=all&q=Shared',
+      'view=all&project=BOARD',
+      'view=all&project=ORIGIN',
+    ]) {
+      expect((await list(query)).map((t) => t.key)).toEqual([key]);
+    }
+    expect((await list('view=all&project=ORIGIN'))[0]?.section?.key).toBe(home);
+    expect((await list('view=all&project=BOARD'))[0]?.section?.key).toBe(target);
+    expect(await (await browser(path)).json()).toMatchObject({
+      task: {
+        version: 3,
+        placements: expect.arrayContaining([
+          expect.objectContaining({ key: 'ORIGIN', home: true }),
+          expect.objectContaining({ key: 'BOARD', home: false }),
+        ]),
+      },
+    });
+    env.FEATURE_MODULES = 'tasks,projects';
+    expect(await list('view=all&project=BOARD')).toEqual([]);
+    const legacy = (await (await browser(path)).json()) as { task: { key: string } };
+    expect(legacy.task).toMatchObject({ key, project: { key: 'ORIGIN' }, section: { key: home } });
+    expect(legacy.task).not.toHaveProperty('placements');
+    expect((await list('view=all&project=ORIGIN'))[0]).not.toHaveProperty('placements');
+    expect((await place('remove', 3)).status).toBe(404);
+    env.FEATURE_MODULES = 'tasks,projects,placements';
+    expect(await list('view=all&project=BOARD')).toHaveLength(1);
+  });
+  it('reauthorizes cached agent responses when project membership and placements change', async () => {
+    const { place, key, rawDb, agentApi } = await placementFixture();
+    await place('add', 1);
+    const patch = () =>
+      agentApi(`/api/agent/v1/tasks/${key}`, {
+        method: 'PATCH',
+        headers: { 'If-Match': '"2"', 'Idempotency-Key': 'shared-agent-edit' },
+        body: JSON.stringify({ status: 'in_progress' }),
+      });
+    expect((await patch()).status).toBe(200);
+    rawDb.exec(`UPDATE workspace_members SET role='member' WHERE user_id IN (SELECT id FROM users WHERE principal_type='agent');
+      DELETE FROM user_permissions WHERE permission_key='tasks.manage' AND user_id IN (SELECT id FROM users WHERE principal_type='agent');
+      INSERT OR REPLACE INTO project_members(project_id,user_id,role) SELECT p.id,u.id,'editor' FROM projects p,users u WHERE p.project_key='BOARD' AND u.principal_type='agent';`);
+    const replay = await patch();
+    expect(replay.status).toBe(200);
+    expect(await replay.text()).not.toContain('ORIGIN');
+    expect(
+      (
+        await agentApi(`/api/agent/v1/tasks/${key}`, {
+          method: 'DELETE',
+          headers: { 'If-Match': '"3"', 'Idempotency-Key': 'blocked-agent-archive' },
+        })
+      ).status,
+    ).toBe(403);
+    expect((await place('remove', 3)).ok).toBe(true);
+    expect((await patch()).status).toBe(404);
+  });
+
+  it('drops placements from cached agent responses after the module is turned off', async () => {
+    const { place, key, env, agentApi } = await placementFixture();
+    await place('add', 1);
+    const patch = () =>
+      agentApi(`/api/agent/v1/tasks/${key}`, {
+        method: 'PATCH',
+        headers: { 'If-Match': '"2"', 'Idempotency-Key': 'edit-before-switch-off' },
+        body: JSON.stringify({ status: 'in_progress' }),
+      });
+    const first = await patch();
+    expect(first.status).toBe(200);
+    expect(await first.text()).toContain('BOARD');
+    env.FEATURE_MODULES = 'tasks,projects';
+    const replay = await patch();
+    expect(replay.headers.get('X-Idempotent-Replay')).toBe('true');
+    const body = (await replay.json()) as { task: { key: string } };
+    expect(body.task.key).toBe(key);
+    expect(body.task).not.toHaveProperty('placements');
+    expect(JSON.stringify(body)).not.toContain('BOARD');
+  });
+
+  it('keeps a separate participant grant limited after the board grant is removed', async () => {
+    const { place, restrict, path, write, admin, browser, list, env } = await placementFixture();
+    expect((await write(`${path}/participants/${admin.id}`, {}, 'PUT')).ok).toBe(true);
+    expect((await place('add', 1)).ok).toBe(true);
+    restrict();
+    expect((await browser(`${path}/participant-candidates`)).ok).toBe(false);
+    env.FEATURE_MODULES = 'tasks,projects';
+    expect((await write(path, { status: 'done' }, 'PATCH')).ok).toBe(false);
+    env.FEATURE_MODULES = 'tasks,projects,placements';
+    expect((await place('remove', 2)).ok).toBe(true);
+    expect(await list('view=all')).toEqual([]);
+    const body = await (await browser(path)).text();
+    expect(JSON.parse(body)).toMatchObject({
+      task: { participantOnly: true, placements: [], canEdit: false, canComment: true },
+    });
+    expect(body).not.toMatch(/ORIGIN|HIDDEN|BOARD/);
+    expect((await browser(`${path}/reminders`)).ok).toBe(false);
+  });
+
+  it('hides the private home, allows shared edits and revokes a placement without granting project rights', async () => {
+    const { place, restrict, list, write, path, browser, home, target, env, admin, key } =
+      await placementFixture();
+    expect((await place('add', 1, { sectionKey: target })).status).toBe(200);
+    restrict();
+    const feed = await write('/api/account/calendar-feeds', {
+      scope: 'all_accessible',
+      includeCompleted: true,
+    });
+    const calendar = new URL(((await feed.json()) as { url: string }).url).pathname;
+    expect((await (await browser(calendar)).text()).match(/Shared item/g)).toHaveLength(1);
+    expect(await canReceiveTaskNotification(env, admin.id, key)).toBe(true);
+    await env.DB.prepare(
+      "INSERT INTO email_delivery_preferences(user_id,comment) VALUES(?,'daily')",
+    )
+      .bind(admin.id)
+      .run();
+    const digest = async () =>
+      prepareDigestDetails(env, admin.id, 'daily', [
+        { kind: 'comment', entity_type: 'task', entity_key: key },
+        { kind: 'comment', entity_type: 'task', entity_key: key },
+      ]);
+    expect((await digest()).details).toHaveLength(1);
+    expect(JSON.stringify(await digest())).not.toContain('ORIGIN');
+    const detail = await browser(path);
+    expect(detail.status).toBe(200);
+    const body = await detail.text();
+    expect(body).not.toContain('ORIGIN');
+    expect(body).not.toContain('HIDDEN');
+    expect(await list('view=all&q=HIDDEN-1')).toEqual([]);
+    expect(body).not.toContain(home);
+    expect(JSON.parse(body)).toMatchObject({
+      task: { canEdit: true, project: { key: 'BOARD' }, section: { key: target } },
+    });
+    expect(await list('view=all&project=ORIGIN')).toHaveLength(0);
+    expect(await list('view=mine')).toHaveLength(1);
+    expect((await place('add', 2, {}, 'EXTRA')).ok).toBe(false);
+    expect((await write(path, { sectionKey: null }, 'PATCH')).ok).toBe(false);
+    expect((await write(`${path}/comments`, { body: 'Shared comment' })).ok).toBe(true);
+    expect((await write(path, { status: 'done' }, 'PATCH')).ok).toBe(true);
+    expect((await place('remove', 3)).ok).toBe(true);
+    expect(await canReceiveTaskNotification(env, admin.id, key)).toBe(false);
+    expect((await digest()).details).toHaveLength(0);
+    expect(await (await browser(calendar)).text()).not.toContain('Shared item');
+    expect((await browser(path)).status).toBe(404);
+    expect(await list('view=all&q=Shared')).toHaveLength(0);
+    expect((await write(path, { status: 'blocked' }, 'PATCH')).ok).toBe(false);
+  });
+});
+
+describe('placement lifecycle', () => {
+  it('validates grants, project boundaries, section ownership and version preconditions', async () => {
+    const { place, home, rawDb, path, write, admin, restrict, browser } = await placementFixture();
+    expect((await place('add', 1, { sectionKey: home })).status).toBe(400);
+    expect((await place('add', 1, {}, 'ORIGIN')).status).toBe(404);
+    expect((await place('add', 8, {}, 'EXTRA')).status).toBe(409);
+    expect((await write(`${path}/placements`, { action: 'add', projectKey: 'BOARD' })).status).toBe(
+      400,
+    );
+    rawDb.exec(`INSERT INTO workspaces(workspace_key,name) VALUES('OUTSIDE','Outside');
+      INSERT INTO workspace_members(workspace_id,user_id,role) SELECT id,${admin.id},'owner' FROM workspaces WHERE workspace_key='OUTSIDE';
+      INSERT INTO projects(workspace_id,project_key,name,created_by_user_id) SELECT id,'OTHER','Other',${admin.id} FROM workspaces WHERE workspace_key='OUTSIDE';`);
+    expect((await place('add', 1, {}, 'OTHER')).status).toBe(404);
+    expect((await place('add', 1, {}, 'EXTRA')).status).toBe(200);
+    expect((await place('add', 2, {}, 'EXTRA')).status).toBe(404);
+    rawDb.exec("DELETE FROM projects WHERE project_key='EXTRA'");
+    expect(rawDb.prepare('SELECT * FROM task_placements').all()).toEqual([]);
+    restrict();
+    expect((await place('add', 2)).status).toBe(404);
+    expect((await browser(path)).status).toBe(404);
+  });
+  it('keeps shared recurrence and unique bulk changes, suspends archived tasks and revokes on home moves', async () => {
+    const { place, key, list, write, browser, path, rawDb } = await placementFixture();
+    expect((await place('add', 1)).status).toBe(200);
+    expect(
+      (await write(path, { recurrence: { frequency: 'daily', mode: 'scheduled' } }, 'PATCH'))
+        .status,
+    ).toBe(200);
+    const bulk = await write('/api/tasks/bulk', {
+      taskKeys: [key, key],
+      action: { kind: 'status', status: 'done' },
+    });
+    expect(await bulk.json()).toEqual({ updated: [key], failed: [] });
+    expect(await (await browser(path)).json()).toMatchObject({
+      task: { dueDate: '2030-04-06', recurrenceCount: 1, version: 4 },
+    });
+    expect((await browser(path, { method: 'DELETE' })).ok).toBe(true);
+    expect(await list('view=all&project=BOARD')).toHaveLength(0);
+    expect((await write(`${path}/restore`, {})).ok).toBe(true);
+    expect(await list('view=all&project=BOARD')).toHaveLength(1);
+    expect((await write(path, { projectKey: 'EXTRA' }, 'PATCH')).status).toBe(200);
+    expect(await list('view=all&project=BOARD')).toHaveLength(0);
+    expect(rawDb.prepare('SELECT * FROM task_placements').all()).toEqual([]);
+  });
+  it('orders placed and home cards together and clears only archived sections', async () => {
+    const { place, create, path, key, list, home, target, write, rawDb } = await placementFixture();
+    const sibling = await create('BOARD', 'Local item', { sectionKey: target });
+    expect((await place('add', 1, { sectionKey: target, beforeTaskKey: sibling })).status).toBe(
+      200,
+    );
+    const rows = () => list('view=all&sort=manual&project=BOARD');
+    expect((await rows()).map((r) => r.key)).toEqual([key, sibling]);
+    expect(
+      (
+        await write(`/api/tasks/${sibling}/reorder`, {
+          projectKey: 'BOARD',
+          beforeTaskKey: key,
+        })
+      ).status,
+    ).toBe(200);
+    expect((await rows()).map((r) => r.key)).toEqual([sibling, key]);
+    expect((await place('move', 2, { sectionKey: null })).status).toBe(200);
+    expect((await rows()).find((r) => r.key === key)?.section).toBeNull();
+    expect(
+      (await write(`${path}/reorder`, { projectKey: 'BOARD', sectionKey: target })).status,
+    ).toBe(200);
+    expect(
+      (await write(`/api/projects/BOARD/sections/${target}`, { archived: true }, 'PATCH')).ok,
+    ).toBe(true);
+    expect((await rows()).every((r) => r.section === null)).toBe(true);
+    rawDb.prepare('UPDATE project_sections SET archived_at=NULL WHERE section_key=?').run(target);
+    expect((await rows()).every((r) => r.section === null)).toBe(true);
+    expect((await list('view=all&project=ORIGIN'))[0]).toMatchObject({
+      section: { key: home },
+      manualSortKey: null,
+    });
+    expect((await place('move', 5, { sectionKey: target })).status).toBe(200);
+    rawDb.prepare('DELETE FROM project_sections WHERE section_key=?').run(target);
+    expect((await rows()).find((r) => r.key === key)?.section).toBeNull();
+    expect(
+      rawDb
+        .prepare("SELECT COUNT(*) AS n FROM audit_events WHERE action='task.placement_added'")
+        .get(),
+    ).toEqual({ n: 1 });
+  });
+  it('suspends a placement on either project archive and isolates child access', async () => {
+    const { create, key, list, place, path, browser, restrict, write } = await placementFixture();
+    await create('ORIGIN', 'Unshared child', { parentTaskKey: key });
+    await place('add', 1);
+    for (const project of ['BOARD', 'ORIGIN']) {
+      const route = `/api/projects/${project}/archive`;
+      expect((await write(route, { archived: true })).ok).toBe(true);
+      expect(await list('view=all&project=BOARD')).toHaveLength(0);
+      expect((await write(route, { archived: false })).ok).toBe(true);
+      expect(await list('view=all&project=BOARD')).toHaveLength(1);
+    }
+    const child = await create('ORIGIN', 'Shared child', { parentTaskKey: key });
+    expect(
+      (
+        await write(
+          `/api/tasks/${child}/placements`,
+          { action: 'add', projectKey: 'BOARD' },
+          'POST',
+          {
+            'If-Match': '"1"',
+            'Idempotency-Key': 'child-placement',
+          },
+        )
+      ).ok,
+    ).toBe(true);
+    restrict('viewer');
+    expect(await (await browser(path)).json()).toMatchObject({
+      task: { canEdit: false, subtasks: [{ key: child }], subtaskCount: 1 },
+    });
+    expect((await write(path, { status: 'done' }, 'PATCH')).status).toBe(403);
+    expect((await place('remove', 2)).ok).toBe(false);
+  });
+});
+
+type Fixture = Awaited<ReturnType<typeof placementFixture>>;
+function beforeWrite({ env }: Fixture, pattern: RegExp, run: () => void) {
+  const batch = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (statements) => {
+    if (
+      statements.some((statement) => pattern.test((statement as unknown as { sql: string }).sql))
+    ) {
+      env.DB.batch = batch;
+      run();
+    }
+    return batch(statements);
+  };
+}
+function portable(f: Fixture) {
+  const backend = new D1TaskReadBackend(f.env.DB, true);
+  const access = {
+    identity: {
+      principal: { reference: `user:${f.admin.id}`, kind: 'human' as const, name: 'Editor' },
+      permissions: [],
+    },
+  };
+  return { backend, access };
+}
+describe('project placement guardrails', () => {
+  it('requires home edit rights for destructive and structural edits', async () => {
+    const { place, restrict, write, browser, path, key } = await placementFixture();
+    await place('add', 1);
+    restrict();
+    for (const patch of [
+      { projectKey: 'BOARD' },
+      { sectionKey: null },
+      { parentTaskKey: null },
+      { sprintKey: null },
+      { epicKey: null },
+      { issueType: 'story' },
+      { storyPoints: 2 },
+    ])
+      expect((await write(path, patch, 'PATCH')).status).toBe(403);
+    expect((await browser(path, { method: 'DELETE' })).status).toBe(403);
+    expect(
+      await (
+        await write('/api/tasks/bulk', { taskKeys: [key], action: { kind: 'archive' } })
+      ).json(),
+    ).toMatchObject({ updated: [] });
+    expect((await write(path, { status: 'done' }, 'PATCH')).ok).toBe(true);
+    expect((await place('remove', 3)).ok).toBe(true);
+  });
+  it.each(['archive', 'section', 'move', 'labels', 'delete comment'])(
+    'checks access in the write batch for %s',
+    async (kind) => {
+      const f = await placementFixture();
+      const { place, restrict, write, browser, path, rawDb, admin, key } = f;
+      await place('add', 1);
+      await write('/api/projects/EXTRA', { issuePrefix: 'NEXT' }, 'PATCH');
+      const comment = (await (await write(`${path}/comments`, { body: 'Keep' })).json()) as {
+        comment: { id: number };
+      };
+      rawDb.exec(
+        "INSERT INTO labels(workspace_id,slug,name,color) SELECT workspace_id,'keep','Keep','blue' FROM projects WHERE project_key='BOARD'; INSERT INTO task_labels(task_id,label_id) SELECT t.id,l.id FROM tasks t,labels l WHERE l.slug='keep'",
+      );
+      const previous = rawDb
+        .prepare("SELECT issue_counter FROM projects WHERE project_key='EXTRA'")
+        .get();
+      beforeWrite(f, /UPDATE task_comments|UPDATE tasks SET/, () => {
+        restrict();
+        if (kind === 'labels' || kind === 'delete comment')
+          rawDb.prepare('DELETE FROM project_members WHERE user_id=?').run(admin.id);
+      });
+      const res =
+        kind === 'archive'
+          ? await browser(path, { method: 'DELETE' })
+          : kind === 'delete comment'
+            ? await browser(`${path}/comments/${comment.comment.id}`, { method: 'DELETE' })
+            : await write(
+                path,
+                kind === 'labels'
+                  ? { labelIds: [] }
+                  : kind === 'move'
+                    ? { projectKey: 'EXTRA' }
+                    : { sectionKey: null },
+                'PATCH',
+              );
+      expect.soft(res.ok).toBe(false);
+      expect(rawDb.prepare('SELECT version FROM tasks WHERE task_key=?').get(key)).toEqual({
+        version: 2,
+      });
+      expect(rawDb.prepare('SELECT * FROM task_labels').all()).toHaveLength(1);
+      expect(rawDb.prepare('SELECT * FROM task_key_aliases').all()).toHaveLength(0);
+      expect(
+        rawDb.prepare("SELECT issue_counter FROM projects WHERE project_key='EXTRA'").get(),
+      ).toEqual(previous);
+      expect(
+        rawDb.prepare('SELECT deleted_at FROM task_comments WHERE id=?').get(comment.comment.id),
+      ).toEqual({ deleted_at: null });
+    },
+  );
+  it('delivers a private mention without revealing the recipient through a different project', async () => {
+    const { place, restrict, write, path, rawDb, env } = await placementFixture();
+    await place('add', 1);
+    restrict();
+    const recipient = rawDb
+      .prepare("SELECT id,email FROM users WHERE principal_type='agent' LIMIT 1")
+      .get() as { id: number; email: string };
+    rawDb.exec(`UPDATE workspace_members SET role='member' WHERE user_id=${recipient.id};
+ DELETE FROM user_permissions WHERE user_id=${recipient.id} AND permission_key='tasks.manage';
+ DELETE FROM project_members WHERE user_id=${recipient.id};
+ INSERT INTO project_members(project_id,user_id,role) SELECT id,${recipient.id},'viewer' FROM projects WHERE project_key='ORIGIN';`);
+    const body = `@${recipient.email.split('@')[0]}`;
+    const result = await write(`${path}/comments`, { body });
+    expect(await result.json()).toMatchObject({ comment: { mentions: [] } });
+    expect(rawDb.prepare('SELECT mentioned_user_id FROM comment_mentions').get()).toEqual({
+      mentioned_user_id: recipient.id,
+    });
+    env.FEATURE_MODULES = 'tasks,projects';
+    rawDb.exec("UPDATE workspace_members SET role='owner'");
+    expect(await (await write(`${path}/comments`, { body })).json()).toMatchObject({
+      comment: { mentions: [recipient.id] },
+    });
+  });
+  it('uses project indexes for board and neighbor reads', async () => {
+    const { place, list, env, rawDb } = await placementFixture();
+    const prepare = env.DB.prepare.bind(env.DB);
+    const plans: string[] = [];
+    env.DB.prepare = (sql) => {
+      const stmt = prepare(sql);
+      if (/ORDER BY/.test(sql) && /\bmanual_sort_key\b/.test(sql) && /\bFROM tasks\b/.test(sql)) {
+        const bind = stmt.bind.bind(stmt);
+        stmt.bind = (...args) => {
+          plans.push(
+            rawDb
+              .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+              .all(...sqlValues(args))
+              .map((r) => r.detail)
+              .join('\n'),
+          );
+          return bind(...args);
+        };
+      }
+      return stmt;
+    };
+    await place('add', 1);
+    await list('view=all&project=BOARD');
+    expect(plans).toHaveLength(2);
+    for (const plan of plans) {
+      expect.soft(plan).toMatch(/SEARCH \w+ USING (?:COVERING )?INDEX idx_tasks_\w+ \(project_id=/);
+      expect
+        .soft(plan)
+        .toMatch(/SEARCH \w+ USING (?:COVERING )?INDEX task_placements_board \(project_id=/);
+      expect.soft(plan).not.toMatch(/MATERIALIZE active_task_placements|SCAN t\b/);
+    }
+  });
+  it.each(['home workspace', 'target workspace', 'target type'])(
+    'permanently revokes on change of %s',
+    async (kind) => {
+      const { place, rawDb } = await placementFixture();
+      await place('add', 1);
+      rawDb.exec("INSERT INTO workspaces(workspace_key,name) VALUES('NEW','New')");
+      rawDb.exec(
+        kind === 'target type'
+          ? "UPDATE projects SET project_type='personal' WHERE project_key='BOARD'"
+          : `UPDATE projects SET workspace_id=(SELECT id FROM workspaces WHERE workspace_key='NEW') WHERE project_key='${kind.startsWith('home') ? 'ORIGIN' : 'BOARD'}'`,
+      );
+      expect(rawDb.prepare('SELECT * FROM task_placements').all()).toHaveLength(0);
+      expect(
+        rawDb.prepare("SELECT * FROM audit_events WHERE action='task.placement_removed'").all(),
+      ).toHaveLength(1);
+    },
+  );
+  it('rejects an archived workspace in the database', async () => {
+    const { rawDb } = await placementFixture();
+    rawDb.exec("UPDATE workspaces SET archived_at='archived'");
+    expect(() =>
+      rawDb.exec(
+        "INSERT INTO task_placements(task_id,project_id) SELECT t.id,p.id FROM tasks t,projects p WHERE p.project_key='BOARD'",
+      ),
+    ).toThrow('invalid_placement');
+  });
+  it('clears section rank on physical deletion', async () => {
+    const { place, target, rawDb } = await placementFixture();
+    await place('add', 1, { sectionKey: target });
+    rawDb.prepare('DELETE FROM project_sections WHERE section_key=?').run(target);
+    expect(rawDb.prepare('SELECT section_id,manual_sort_key FROM task_placements').get()).toEqual({
+      section_id: null,
+      manual_sort_key: null,
+    });
+  });
+  it('invalidates linked boards when archived or restored and skips inactive placements', async () => {
+    const { place, write, env, path, browser } = await placementFixture();
+    await place('add', 1);
+    const events: string[] = [];
+    env.REALTIME_HUB = {
+      publish: async (event) => {
+        events.push(event.projectKey ?? '');
+      },
+    } as Env['REALTIME_HUB'] & object;
+    await write('/api/projects/ORIGIN/archive', { archived: true });
+    expect.soft(events).toContain('BOARD');
+    events.length = 0;
+    await write('/api/projects/ORIGIN/archive', { archived: false });
+    expect.soft(events).toContain('BOARD');
+    events.length = 0;
+    await browser(path, { method: 'DELETE' });
+    expect(events).toContain('BOARD');
+    events.length = 0;
+    await publishInvalidation(
+      { env } as Parameters<typeof publishInvalidation>[0],
+      'task',
+      path.split('/').at(-1) ?? '',
+    );
+    expect(events).not.toContain('BOARD');
+  });
+  it('reauthorizes placement replays after losing board access', async () => {
+    const { place, restrict } = await placementFixture();
+    await place('add', 1);
+    restrict();
+    await place('remove', 2);
+    expect((await place('add', 1)).status).toBe(404);
+  });
+  it('retains the original idempotent comment response when disabled', async () => {
+    const { agentApi, env, key, browser, path } = await placementFixture();
+    env.FEATURE_MODULES = 'tasks,projects';
+    const comment = () =>
+      agentApi(`/api/agent/v1/tasks/${key}/comments`, {
+        method: 'POST',
+        body: JSON.stringify({ body: '"placements":' }),
+        headers: { 'Idempotency-Key': 'comment-parity' },
+      });
+    const first = await comment();
+    expect(first.status).toBe(201);
+    await browser(path, { method: 'DELETE' });
+    expect(await (await comment()).json()).toEqual(await first.json());
+  });
+  it('pages top-level placements and authorizes both sides of a parent query', async () => {
+    const f = await placementFixture();
+    const { backend, access } = portable(f);
+    const { create, write, key, place, restrict } = f;
+    const child = await create('ORIGIN', 'Child', { parentTaskKey: key });
+    await write(`/api/tasks/${child}/placements`, { action: 'add', projectKey: 'BOARD' }, 'POST', {
+      'If-Match': '"1"',
+      'Idempotency-Key': 'subtask-board',
+    });
+    const query = { project: 'BOARD', parent: null, limit: 1 };
+    await place('add', 1);
+    restrict();
+    const page = await backend.listTasks(query, access);
+    expect(page.tasks).toHaveLength(1);
+    expect(page.nextCursor).toBeTruthy();
+    const second = await backend.listTasks({ ...query, cursor: page.nextCursor ?? '' }, access);
+    expect(second.tasks).toHaveLength(1);
+    expect(second.tasks).not.toEqual(page.tasks);
+    expect((await backend.listTasks({ parent: key }, access)).tasks).toHaveLength(1);
+    await place('remove', 2);
+    expect((await backend.listTasks({ parent: key }, access)).tasks).toHaveLength(0);
+  });
+  it('returns aliases to the home viewer after a move to a prefixless project', async () => {
+    const f = await placementFixture();
+    const { backend, access } = portable(f);
+    await f.write(f.path, { projectKey: 'EXTRA' }, 'PATCH');
+    expect(await backend.resolveTaskReference(f.key, access)).toMatchObject({
+      reference: { aliases: expect.arrayContaining(['HIDDEN-1']) },
+    });
+  });
+  it('places tasks between equal ranks without rewriting the next distinct rank', async () => {
+    const { place, create, rawDb, list, key } = await placementFixture();
+    const keys = [];
+    for (const title of ['First', 'Second', 'Third']) keys.push(await create('BOARD', title));
+    for (const [i, k] of keys.entries()) {
+      rawDb
+        .prepare('UPDATE tasks SET manual_sort_key=? WHERE task_key=?')
+        .run(i === 2 ? 'a0V' : 'a0', k);
+    }
+    const ordered = await list('view=all&project=BOARD');
+    await place('add', 1, { beforeTaskKey: ordered[1]?.key });
+    expect((await list('view=all&project=BOARD')).map((t) => t.key)).toEqual([
+      ordered[0]?.key,
+      key,
+      ordered[1]?.key,
+      keys[2],
+    ]);
+    expect(
+      rawDb.prepare('SELECT manual_sort_key FROM tasks WHERE task_key=?').get(keys[2] ?? ''),
+    ).toEqual({ manual_sort_key: 'a0V' });
+  });
+  it('returns a conflict for corrupt neighbor ranks', async () => {
+    const { place, create, rawDb } = await placementFixture();
+    const sibling = await create('BOARD', 'Invalid');
+    rawDb.prepare("UPDATE tasks SET manual_sort_key='!' WHERE task_key=?").run(sibling);
+    expect((await place('add', 1)).status).toBe(409);
+  });
+  it('accepts a placed neighbor on a home reorder without projectKey', async () => {
+    const { create, place, write, key } = await placementFixture();
+    const sibling = await create('BOARD', 'Local');
+    await place('add', 1);
+    expect((await write(`/api/tasks/${sibling}/reorder`, { beforeTaskKey: key })).ok).toBe(true);
+  });
+  it('returns a consistent create representation on replay', async () => {
+    const { write } = await placementFixture();
+    const create = () =>
+      write('/api/tasks', {
+        title: 'Retry',
+        description: '',
+        projectKey: 'BOARD',
+        status: 'not_started',
+        priority: null,
+        effort: null,
+        assigneeEmail: null,
+        dueDate: null,
+        taskTypes: [],
+        mutationKey: cryptoId,
+      });
+    const cryptoId = crypto.randomUUID();
+    const first = await create();
+    expect(first.status).toBe(201);
+    expect(await (await create()).json()).toEqual(await first.json());
+  });
+  it('preserves different alert kinds for the same task', async () => {
+    const { env, key, admin } = await placementFixture();
+    await env.DB.prepare(
+      "INSERT INTO email_delivery_preferences(user_id,comment,mention) VALUES(?,'daily','daily')",
+    )
+      .bind(admin.id)
+      .run();
+    const items = await prepareDigestDetails(
+      env,
+      admin.id,
+      'daily',
+      (['comment', 'comment', 'mention'] as const).map((kind) => ({
+        kind,
+        entity_type: 'task',
+        entity_key: key,
+      })),
+    );
+    expect(items.details).toHaveLength(2);
+  });
+});
+
+it('revokes files, reminders, webhooks, alerts and personal summaries on removal', async () => {
+  const { env, key, admin, place, rawDb, restrict, path, browser, write } =
+    await placementFixture();
+  await place('add', 1);
+  restrict();
+  env.EVENT_ASSETS = {
+    put: async () => {},
+    get: async () => ({ body: 'shared file' }),
+    delete: async () => {},
+  } as unknown as Env['EVENT_ASSETS'];
+  const uploaded = await browser(`${path}/attachments`, {
+    method: 'POST',
+    body: 'shared file',
+    headers: { 'Content-Type': 'text/plain' },
+  });
+  expect(uploaded.status).toBe(201);
+  const file =
+    path +
+    '/attachments/' +
+    ((await uploaded.json()) as { attachment: { key: string } }).attachment.key;
+  expect(await (await browser(`${file}/download`)).text()).toBe('shared file');
+  rawDb
+    .prepare(
+      "INSERT INTO task_reminders(reminder_key,task_id,user_id,kind,remind_at) SELECT 'due',id,?,'absolute','2001-01-01T00:00:00Z' FROM tasks WHERE task_key=?",
+    )
+    .run(admin.id, key);
+  const due = async () =>
+    ((await (await browser('/api/account/reminders/due')).json()) as { reminders: unknown[] })
+      .reminders;
+  expect(await due()).toHaveLength(1);
+  const summary = async () => await (await browser('/api/my-work/summary')).text();
+  if (tenantProfile.capabilities.portal) expect(await summary()).toContain(key);
+  const alerts = () =>
+    rawDb
+      .prepare(`SELECT 1 FROM users u JOIN tasks t JOIN projects p ON t.project_id=p.id
+ JOIN workspace_members wm ON wm.workspace_id=p.workspace_id AND wm.user_id=u.id
+ LEFT JOIN project_members pm ON pm.project_id=p.id AND pm.user_id=u.id WHERE t.task_key=? AND u.id=? AND ${taskAlertAccess(env)}`)
+      .get(key, admin.id);
+  expect(alerts()).toBeTruthy();
+  // An unusable signing key exercises eligibility without any outbound call.
+  rawDb
+    .prepare(
+      `INSERT INTO user_webhooks(webhook_key,user_id,name,url,secret_hash,events_json) VALUES('test',?,'Hook','','','["task.updated"]')`,
+    )
+    .run(admin.id);
+  const deliver = async () => {
+    rawDb.exec('UPDATE user_webhooks SET last_error=NULL');
+    await deliverTaskWebhooks(
+      { env } as Parameters<typeof deliverTaskWebhooks>[0],
+      key,
+      'task.updated',
+    );
+    return rawDb.prepare('SELECT last_error FROM user_webhooks').get()?.last_error;
+  };
+  expect(await deliver()).toBe('delivery_failed');
+  expect((await write(path, { status: 'done' }, 'PATCH')).ok).toBe(true);
+  const productivity = async () => (await browser('/api/account/productivity')).text();
+  expect(await productivity()).toContain('BOARD');
+  expect((await place('remove', 3)).ok).toBe(true);
+  expect(await due()).toHaveLength(0);
+  expect(alerts()).toBeFalsy();
+  expect(await deliver()).toBeNull();
+  expect(await productivity()).not.toContain('BOARD');
+  rawDb.exec("UPDATE tasks SET status='in_progress'");
+  if (tenantProfile.capabilities.portal) expect(await summary()).not.toContain(key);
+  expect((await browser(`${file}/download`)).status).toBe(404);
+  expect((await browser(file, { method: 'DELETE' })).status).toBe(404);
+  expect((await browser(`${path}/reminders`)).ok).toBe(false);
 });

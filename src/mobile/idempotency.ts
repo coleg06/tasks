@@ -1,4 +1,11 @@
 import type { Context } from 'hono';
+import { taskAccessContext } from '../identity/context';
+import { D1TaskReadBackend } from '../persistence/d1-task-backend';
+import {
+  D1_PROJECT_EDIT_ACCESS,
+  placementsEnabled,
+  visibleMentionUserIds,
+} from '../persistence/task-placements';
 import type { TaskAppEnv } from '../tasks/api';
 import { sha256Hex } from './assertion';
 
@@ -21,9 +28,10 @@ async function releaseReservation(
 export async function withMobileIdempotency(
   context: Context<TaskAppEnv>,
   operation: () => Promise<Response>,
+  identity = context.get('taskIdentity'),
 ) {
-  const identity = context.get('taskIdentity');
-  if (!identity) return context.json({ error: 'unauthorized' }, 401);
+  const userId = identity?.user.id;
+  if (!userId) return context.json({ error: 'unauthorized' }, 401);
   const key = context.req.header('Idempotency-Key') ?? '';
   if (!keyPattern.test(key)) return context.json({ error: 'invalid_idempotency_key' }, 400);
 
@@ -49,7 +57,7 @@ export async function withMobileIdempotency(
        (user_id, scope, idempotency_key, request_hash, expires_at)
      VALUES (?, ?, ?, ?, ?)`,
   )
-    .bind(identity.user.id, scope, key, requestHash, expiresAt)
+    .bind(userId, scope, key, requestHash, expiresAt)
     .run();
 
   if (reservation.meta.changes !== 1) {
@@ -58,7 +66,7 @@ export async function withMobileIdempotency(
        FROM mobile_idempotency_keys
        WHERE user_id = ? AND scope = ? AND idempotency_key = ?`,
     )
-      .bind(identity.user.id, scope, key)
+      .bind(userId, scope, key)
       .first<{
         request_hash: string;
         status: string;
@@ -71,7 +79,54 @@ export async function withMobileIdempotency(
     if (existing.status !== 'completed' || existing.response_status === null) {
       return context.json({ error: 'request_in_progress' }, 409);
     }
-    return new Response(existing.response_body ?? null, {
+    // Stored task snapshots can outlive the grants that made their projects visible.
+    let body = existing.response_body;
+    const enabled = placementsEnabled(context.env);
+    // A receipt saved while placements were on must not replay them after they are turned off.
+    if (body && identity && (enabled || body.includes('"placements":'))) {
+      const receipt = JSON.parse(body) as {
+        task?: { key?: string; placements?: unknown };
+        comment?: { mentions?: number[] };
+        version?: number;
+      };
+      const placement = typeof receipt.version === 'number' && url.pathname.endsWith('/placements');
+      const taskKey =
+        receipt.task?.key ??
+        (receipt.comment || placement ? context.req.param('taskKey') : undefined);
+      if (taskKey && (enabled || Array.isArray(receipt.task?.placements))) {
+        const current = await new D1TaskReadBackend(context.env.DB, enabled).getTaskForApi(
+          taskKey,
+          taskAccessContext(identity),
+        );
+        if (!current) return context.json({ error: 'not_found' }, 404);
+        if (placement) {
+          const input = await context.req.json<{ projectKey: string; action: string }>();
+          const projects = current.task.placements ?? [];
+          // A removal cannot require the removed row. The caller must still see the task and edit that project.
+          const allowed =
+            input.action === 'remove'
+              ? await context.env.DB.prepare(
+                  `SELECT 1 FROM projects p WHERE p.project_key=? AND p.archived_at IS NULL AND ${D1_PROJECT_EDIT_ACCESS}`,
+                )
+                  .bind(input.projectKey, userId)
+                  .first()
+              : projects.some((p) => p.key === input.projectKey && p.canEdit);
+          if (!allowed || (input.action === 'add' && !projects.some((p) => p.home && p.canEdit)))
+            return context.json({ error: 'not_found' }, 404);
+        }
+        if (receipt.task) body = JSON.stringify({ ...receipt, task: current.task });
+        else if (receipt.comment?.mentions) {
+          receipt.comment.mentions = await visibleMentionUserIds(
+            context.env,
+            taskKey,
+            userId,
+            receipt.comment.mentions,
+          );
+          body = JSON.stringify(receipt);
+        }
+      }
+    }
+    return new Response(body, {
       status: existing.response_status,
       headers: {
         'Content-Type': existing.response_status === 204 ? '' : 'application/json; charset=UTF-8',
@@ -86,12 +141,12 @@ export async function withMobileIdempotency(
   } catch (error) {
     // An operation that threw did not complete. Release the reservation so a retry with the same
     // key runs again instead of answering request_in_progress until the key expires.
-    await releaseReservation(context, identity.user.id, scope, key);
+    await releaseReservation(context, userId, scope, key);
     throw error;
   }
   const body = await response.clone().text();
   if (response.status >= 500) {
-    await releaseReservation(context, identity.user.id, scope, key);
+    await releaseReservation(context, userId, scope, key);
     return response;
   }
   await context.env.DB.prepare(
@@ -100,7 +155,7 @@ export async function withMobileIdempotency(
        updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
      WHERE user_id = ? AND scope = ? AND idempotency_key = ?`,
   )
-    .bind(response.status, body, identity.user.id, scope, key)
+    .bind(response.status, body, userId, scope, key)
     .run();
   return response;
 }

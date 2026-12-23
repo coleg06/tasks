@@ -1,14 +1,20 @@
 // @vitest-environment jsdom
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { TaskDetail } from '../../web/src/api/types';
+import type { Project, Sprint, TaskDetail } from '../../web/src/api/types';
+import { TasksPage } from '../../web/src/pages/TasksPage';
+import { BulkActionBar } from '../../web/src/tasks/BulkActionBar';
 import { ProjectTaskSections } from '../../web/src/tasks/ProjectTaskSections';
 import { Subtasks } from '../../web/src/tasks/Subtasks';
+import { TaskPlacements } from '../../web/src/tasks/TaskPlacements';
 import { TaskRow } from '../../web/src/tasks/TaskRow';
 
 const state = vi.hoisted(() => ({
+  pageTasks: [] as TaskDetail[],
+  viewMode: 'list',
   create: vi.fn(),
   save: vi.fn(),
   reorder: vi.fn(),
@@ -22,8 +28,28 @@ vi.mock('../../web/src/api/client', () => ({
     reorderTask: (...input: unknown[]) => state.reorder(...input),
   },
 }));
+vi.mock('../../web/src/router', () => ({
+  useTasksSearch: () => ({ view: 'all', viewMode: state.viewMode }),
+  useUpdateSearch: () => vi.fn(),
+}));
+vi.mock('../../web/src/api/customization', () => ({
+  useLabels: () => ({ data: [] }),
+  useSavedFilters: () => ({ data: [] }),
+}));
 vi.mock('../../web/src/api/queries', () => ({
-  useBootstrap: () => ({ data: { user: { timezone: 'UTC' } } }),
+  useProjects: () => ({ data: [] }),
+  useSprints: () => ({}),
+  useTasks: () => ({ data: state.pageTasks }),
+  useAssignedEventWorkItems: () => ({ data: [] }),
+  useAssignees: () => ({ data: [] }),
+  useRescheduleTasks: () => ({}),
+  useBootstrap: () => ({
+    data: {
+      permissions: ['tasks.view'],
+      features: { placements: true, projects: true },
+      user: { timezone: 'UTC' },
+    },
+  }),
   usePatchTask: () => ({ mutate: state.patch }),
   useTask: () => ({
     data: {
@@ -193,4 +219,100 @@ it('supports keyboard ordering and reports a failed move', async () => {
     beforeTaskKey: 'parent',
   });
   expect(container.querySelector('[role=alert]')?.textContent).toContain('Could not reorder');
+});
+
+const sharedTask = {
+  ...task,
+  project: { ...task.project, workspace: { key: 'workspace', name: 'Workspace' } },
+  placements: [
+    { key: 'ONE', name: 'One', home: true, canEdit: true, section: null, manualSortKey: null },
+  ],
+};
+const projects = [
+  { key: 'TWO', name: 'Two', type: 'shared', workspace: { key: 'workspace' }, canEditTasks: true },
+] as Project[];
+it('resets the add form on cancel and dismisses it with Escape', async () => {
+  await render(createElement(TaskPlacements, { task: sharedTask, projects }));
+  const open = () => {
+    act(() => container.querySelector<HTMLButtonElement>('.placement-list > button')?.click());
+    return container.querySelector('form select') as HTMLSelectElement;
+  };
+  const select = open();
+  expect(select).toBe(document.activeElement);
+  act(() => {
+    select.value = 'TWO';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  act(() => container.querySelector<HTMLButtonElement>('form button[type="button"]')?.click());
+  const fresh = open();
+  expect.soft(fresh.value).toBe('');
+  act(() =>
+    fresh.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(container.querySelector('form')).toBeNull();
+});
+it('warns before a bulk home change removes grants', async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('confirm', confirm);
+  await render(
+    createElement(BulkActionBar, {
+      tasks: [sharedTask],
+      projects,
+      onClear: vi.fn(),
+      onUpdated: vi.fn(),
+    }),
+  );
+  const move = container.querySelector(
+    '[aria-label="Move selected tasks to project"]',
+  ) as HTMLSelectElement;
+  act(() => {
+    move.value = 'TWO';
+    move.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/projects.*participants/i));
+});
+
+it('blocks bulk changes that need edit rights in the home project', async () => {
+  await render(
+    createElement(BulkActionBar, {
+      tasks: [
+        { ...sharedTask, placements: sharedTask.placements.map((p) => ({ ...p, canEdit: false })) },
+      ],
+      projects,
+      sprints: [{ key: 'S1', name: 'Sprint 1', state: 'planned' }] as Sprint[],
+      epics: [sharedTask],
+      onClear: vi.fn(),
+      onUpdated: vi.fn(),
+    }),
+  );
+  const disabled = (label: string) =>
+    container.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)?.disabled;
+  for (const label of [
+    'Move selected tasks to project',
+    'Set issue type for selected tasks',
+    'Move selected tasks to sprint',
+    'Assign selected tasks to epic',
+  ])
+    expect.soft(disabled(label), label).toBe(true);
+  expect(disabled('Set priority for selected tasks')).toBe(false);
+});
+
+it('uses placement edit rights in selection and calendar', async () => {
+  state.pageTasks = [
+    {
+      ...sharedTask,
+      dueDate: '2001-01-01',
+      placements: sharedTask.placements.map((p) => ({ ...p, home: false })),
+    },
+  ];
+  await render(createElement(TasksPage));
+  const checkbox = container.querySelector<HTMLInputElement>('[aria-label="Select Parent task"]');
+  expect(checkbox).toBeTruthy();
+  act(() => checkbox?.click());
+  expect.soft(checkbox?.checked).toBe(true);
+  state.viewMode = 'calendar';
+  await render(createElement(TasksPage));
+  expect(container.querySelector<HTMLButtonElement>('.calendar-card')?.draggable).toBe(true);
 });

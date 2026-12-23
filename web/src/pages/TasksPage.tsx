@@ -1,9 +1,11 @@
+import { useQuery } from '@tanstack/react-query';
 import { Command, EyeOff, Keyboard, ListTodo, Plus, Search, Settings, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { evaluateFilterQuery, parseFilterQuery } from '../../../shared/filter-query';
 import { addLocalDays } from '../../../shared/local-date';
 import { defaultRuntimeFeatures } from '../../../shared/runtime-features';
 import { tenantProfile } from '../../../shared/tenant-profile';
+import { api } from '../api/client';
 import { useSavedFilters } from '../api/customization';
 import {
   useAssignedEventWorkItems,
@@ -131,6 +133,20 @@ export function TasksPage() {
   })();
   const isAgileWorkspaceView = effectiveLayout === 'planning' || effectiveLayout === 'sprint';
 
+  const sectionView = Boolean(
+    features.placements &&
+      search.project &&
+      !search.group &&
+      !isAgileWorkspaceView &&
+      tenantProfile.tasks.apiMode === 'legacy',
+  );
+  const sectionBoard = sectionView && effectiveLayout === 'board';
+  const sections = useQuery({
+    queryKey: ['sections', search.project],
+    queryFn: () => api.sections(search.project ?? ''),
+    enabled: sectionBoard,
+  });
+  const selectedSort = search.sort ?? (sectionView ? 'manual' : undefined);
   const queryFilters = useMemo(
     () => ({
       view: isAgileWorkspaceView ? ('all' as const) : effectiveView,
@@ -140,8 +156,8 @@ export function TasksPage() {
         ? { sprint: 'active', sort: search.sort ?? ('backlog' as const) }
         : effectiveLayout === 'planning'
           ? { sprint: 'planning', sort: search.sort ?? ('backlog' as const) }
-          : search.sort
-            ? { sort: search.sort }
+          : selectedSort
+            ? { sort: selectedSort }
             : {}),
       ...(hideAgentTasks ? { hideAgent: true } : {}),
     }),
@@ -153,6 +169,7 @@ export function TasksPage() {
       search.project,
       search.q,
       search.sort,
+      selectedSort,
     ],
   );
 
@@ -248,25 +265,34 @@ export function TasksPage() {
   const rows = useMemo(
     () =>
       (effectiveView === 'today' || effectiveView === 'upcoming') &&
-      (!search.sort || search.sort === 'smart')
+      (!selectedSort || selectedSort === 'smart')
         ? sortCalendarTasks(filteredRows)
-        : sortTasks(filteredRows, search.sort ?? 'smart'),
-    [effectiveView, filteredRows, search.sort],
+        : sortTasks(filteredRows, selectedSort ?? 'smart'),
+    [effectiveView, filteredRows, selectedSort],
   );
 
-  const groups = taskViewGroups(
-    rows,
-    effectiveView,
-    search.group,
-    effectiveLayout === 'board' ? 'board' : 'list',
-    {
-      projects: projects.data ?? [],
-      assignees: assignees.data ?? [],
-      today,
-    },
-  );
+  const groups = sectionBoard
+    ? [{ key: '', name: 'Unsectioned' }, ...(sections.data ?? [])].map((section) => ({
+        key: section.key,
+        label: section.name,
+        patch: { sectionKey: section.key || null, projectKey: search.project as string },
+        tasks: rows.filter((task) => !task.parent && (task.section?.key ?? '') === section.key),
+      }))
+    : taskViewGroups(
+        rows,
+        effectiveView,
+        search.group,
+        effectiveLayout === 'board' ? 'board' : 'list',
+        {
+          projects: projects.data ?? [],
+          assignees: assignees.data ?? [],
+          today,
+        },
+      );
   const canEditTask = (task: TaskSummary) =>
-    canManage || editableProjects.some((project) => project.key === task.project.key);
+    canManage ||
+    Boolean(!sectionView && task.placements?.some((p) => p.canEdit)) ||
+    editableProjects.some((project) => project.key === task.project.key);
   const canUseGroup = (group: (typeof groups)[number]) =>
     !group.patch.projectKey ||
     editableProjects.some((project) => project.key === group.patch.projectKey);
@@ -298,8 +324,7 @@ export function TasksPage() {
       const next = new Set(current);
       const selecting = !current.has(key);
       for (const task of range) {
-        if (!(canManage || editableProjects.some((project) => project.key === task.project.key)))
-          continue;
+        if (!canEditTask(task)) continue;
         if (selecting) {
           if (next.size < 100) next.add(task.key);
         } else next.delete(task.key);
@@ -533,11 +558,13 @@ export function TasksPage() {
                           {group === 'none' &&
                           (effectiveView === 'today' || effectiveView === 'upcoming')
                             ? 'Agenda (default)'
-                            : group === 'none' && effectiveLayout === 'board'
-                              ? 'Status (default)'
-                              : group === 'due'
-                                ? 'Due date'
-                                : group[0]?.toUpperCase() + group.slice(1)}
+                            : group === 'none' && features.placements && search.project
+                              ? 'Sections (default)'
+                              : group === 'none' && effectiveLayout === 'board'
+                                ? 'Status (default)'
+                                : group === 'due'
+                                  ? 'Due date'
+                                  : group[0]?.toUpperCase() + group.slice(1)}
                         </option>
                       ))}
                     </select>
@@ -561,11 +588,13 @@ export function TasksPage() {
                     >
                       {taskGroups.map((group) => (
                         <option key={group} value={group}>
-                          {group === 'none' && effectiveLayout === 'board'
-                            ? 'Status (default)'
-                            : group === 'due'
-                              ? 'Due date'
-                              : group[0]?.toUpperCase() + group.slice(1)}
+                          {group === 'none' && features.placements && search.project
+                            ? 'Sections (default)'
+                            : group === 'none' && effectiveLayout === 'board'
+                              ? 'Status (default)'
+                              : group === 'due'
+                                ? 'Due date'
+                                : group[0]?.toUpperCase() + group.slice(1)}
                         </option>
                       ))}
                     </select>
@@ -573,8 +602,10 @@ export function TasksPage() {
                 </fieldset>
               ) : null}
               <TaskSortMenu
-                onChange={(sort) => updateSearch({ sort: sort === 'smart' ? undefined : sort })}
-                value={search.sort ?? 'smart'}
+                onChange={(sort) =>
+                  updateSearch({ sort: sort === 'smart' && !sectionView ? undefined : sort })
+                }
+                value={selectedSort ?? 'smart'}
               />
             </>
           ) : null}
@@ -706,9 +737,7 @@ export function TasksPage() {
         ) : search.viewMode === 'calendar' ? (
           <TaskCalendar
             tasks={rows}
-            canEdit={(task) =>
-              canManage || editableProjects.some((p) => p.key === task.project.key)
-            }
+            canEdit={canEditTask}
             onOpen={(key) => updateSearch({ task: key })}
             onReschedule={(key, dueDate) => patch.mutate({ key, patch: { dueDate } })}
             onCreate={(date) => {
@@ -757,12 +786,21 @@ export function TasksPage() {
             tasks={rows}
             today={today}
           />
+        ) : sectionBoard && sections.isError ? (
+          <p role="alert">Could not load project sections.</p>
+        ) : sectionBoard && sections.isPending ? (
+          <p>Loading sections…</p>
         ) : effectiveLayout === 'board' ? (
           <TaskBoard
+            sectionProject={sectionBoard ? search.project : undefined}
+            manual={selectedSort === 'manual'}
             calendar={{ now, timezone }}
             groups={groups}
             canEdit={canEditTask}
-            canMoveTo={canUseGroup}
+            canMoveTo={(group) =>
+              !(features.placements && !sectionBoard && group.patch.projectKey) &&
+              canUseGroup(group)
+            }
             canCreate={(group) => Boolean(composerProject) && canUseGroup(group)}
             hideProject={Boolean(search.project)}
             onOpen={(key) => updateSearch({ task: key })}
@@ -775,7 +813,7 @@ export function TasksPage() {
         ) : search.project && !search.group ? (
           <ProjectTaskSections
             key={search.project}
-            sort={search.sort ?? 'smart'}
+            sort={selectedSort ?? 'smart'}
             project={search.project}
             tasks={rows}
             canEdit={canManage || editableProjects.some((p) => p.key === search.project)}

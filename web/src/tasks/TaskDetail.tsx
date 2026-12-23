@@ -40,6 +40,7 @@ import { PortableTaskRelations } from './PortableTaskRelations';
 import { Subtasks } from './Subtasks';
 import { TaskAttachments } from './TaskAttachments';
 import { TaskParticipants } from './TaskParticipants';
+import { TaskPlacements } from './TaskPlacements';
 import { TaskPlanningEditor } from './TaskPlanningEditor';
 import { TaskReminders } from './TaskReminders';
 
@@ -179,6 +180,9 @@ function activityAction(event: TaskActivity) {
     return 'could not add the requester because no eligible workspace account matched';
   if (action === 'recurrence_completed') return 'completed an occurrence';
   if (action === 'sprint_rolled_over') return 'rolled over this issue from a completed sprint';
+  if (action === 'placement_added') return 'added this task to a project';
+  if (action === 'placement_moved') return 'moved this task on a project board';
+  if (action === 'placement_removed') return 'removed this task from a project';
   if (action === 'archived') return 'archived this task';
   if (action === 'restored') return 'restored this task';
   if (action === 'created') return 'created this task';
@@ -222,7 +226,11 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
   for (const person of detail?.participants ?? [])
     if (person.active) mentions.set(person.email, person);
   const currentProject = (projects.data ?? []).find((p) => p.key === detail?.project.key);
-  const isLegacyAgile = tenantProfile.tasks.apiMode === 'legacy' && detail?.issueType !== undefined;
+  const home = detail?.placements?.find((p) => p.home);
+  const homeVisible = !detail?.placements || Boolean(home);
+  const canEditHome = detail?.placements ? Boolean(home?.canEdit) : Boolean(detail?.canEdit);
+  const isLegacyAgile =
+    homeVisible && tenantProfile.tasks.apiMode === 'legacy' && detail?.issueType !== undefined;
   const sprintsQuery = useSprints(
     detail?.project.key,
     isLegacyAgile && Boolean(currentProject?.sprintsEnabled),
@@ -321,7 +329,8 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
             // Radix handles Escape during capture, before the textarea can dismiss suggestions.
             if (
               event.target instanceof HTMLElement &&
-              event.target.dataset.mentionOpen === 'true'
+              (event.target.dataset.mentionOpen === 'true' ||
+                event.target.closest('.placement-list form'))
             ) {
               event.preventDefault();
             }
@@ -355,7 +364,7 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
             >
               <Link2 aria-hidden="true" />
             </button>
-            {canEdit && !portable ? (
+            {canEditHome && !portable ? (
               <button
                 className="icon-button"
                 type="button"
@@ -417,6 +426,10 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                   value={detail.title}
                 />
               </Dialog.Title>
+
+              {detail.placements?.length && currentProject?.type !== 'personal' ? (
+                <TaskPlacements task={detail} projects={editableProjects} />
+              ) : null}
 
               <dl className="detail-properties">
                 <div>
@@ -517,22 +530,27 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                   </div>
                 ) : null}
 
-                <div>
-                  <dt>Project</dt>
-                  <dd>
-                    <PropertyMenu
-                      ariaLabel="Project"
-                      disabled={!canEdit || editableProjects.length === 0}
-                      onSelect={(projectKey) => apply({ projectKey })}
-                      options={editableProjects.map((project) => ({
-                        value: project.key,
-                        label: project.name,
-                      }))}
-                      trigger={detail.project.name}
-                      value={detail.project.key}
-                    />
-                  </dd>
-                </div>
+                {homeVisible && (
+                  <div>
+                    <dt>{detail.placements ? 'Home project' : 'Project'}</dt>
+                    <dd>
+                      <PropertyMenu
+                        ariaLabel="Project"
+                        disabled={!canEditHome || !canEdit || editableProjects.length === 0}
+                        onSelect={(projectKey) => apply({ projectKey })}
+                        options={editableProjects.map((project) => ({
+                          value: project.key,
+                          label: project.name,
+                        }))}
+                        trigger={detail.project.name}
+                        value={detail.project.key}
+                      />
+                      {detail.placements && canEditHome && (
+                        <small>Changing home removes other projects and task participants.</small>
+                      )}
+                    </dd>
+                  </div>
+                )}
 
                 <div>
                   <dt>Created by</dt>
@@ -584,7 +602,7 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                         ) : (
                           <PropertyMenu<IssueType>
                             ariaLabel="Issue type"
-                            disabled={!canEdit}
+                            disabled={!canEditHome}
                             onSelect={(issueType) =>
                               apply(
                                 issueType === 'epic'
@@ -613,7 +631,7 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                       <dd>
                         <PropertyMenu<string>
                           ariaLabel="Story points"
-                          disabled={!canEdit}
+                          disabled={!canEditHome}
                           onSelect={(value) =>
                             apply({ storyPoints: value === '' ? null : Number(value) })
                           }
@@ -645,7 +663,7 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                         <dd>
                           <PropertyMenu<string>
                             ariaLabel="Sprint"
-                            disabled={!canEdit || detail.sprint?.state === 'completed'}
+                            disabled={!canEditHome || detail.sprint?.state === 'completed'}
                             onSelect={(value) => apply({ sprintKey: value === '' ? null : value })}
                             options={[
                               { value: '', label: 'Product backlog' },
@@ -681,7 +699,7 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                         <dd>
                           <PropertyMenu<string>
                             ariaLabel="Epic"
-                            disabled={!canEdit}
+                            disabled={!canEditHome}
                             onSelect={(value) => apply({ epicKey: value === '' ? null : value })}
                             options={[
                               { value: '', label: 'No epic' },
@@ -709,7 +727,6 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                   </div>
                 ) : null}
               </dl>
-
               {!portable && !detail.participantOnly ? (
                 <TaskReminders taskKey={taskKey} dueDate={detail.dueDate} />
               ) : null}
@@ -794,7 +811,7 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                   ) : (
                     <p className="detail-empty">No issues linked to this epic yet.</p>
                   )}
-                  {canEdit ? (
+                  {canEditHome ? (
                     <form
                       className="sprint-inline-add"
                       onSubmit={(event) => {
@@ -850,10 +867,12 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                 <p role="alert">
                   Could not load task capabilities. Sub-tasks and editing are unavailable.
                 </p>
-              ) : (!portable && !detail.participantOnly) ||
+              ) : (!portable &&
+                  !detail.participantOnly &&
+                  (homeVisible || Boolean(detail.subtasks?.length))) ||
                 capabilities.data?.capabilities?.parentTasks === true ? (
                 <Subtasks
-                  task={detail}
+                  task={canEditHome ? detail : { ...detail, canEdit: false }}
                   onOpen={onOpen ?? (() => {})}
                   allowPortableCreate={canManage && capabilities.data?.mutations?.create === true}
                 />
@@ -875,7 +894,9 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                 </section>
               ) : null}
 
-              {detail.participants && <TaskParticipants task={detail} />}
+              {detail.participants && (
+                <TaskParticipants task={canEditHome ? detail : { ...detail, canEdit: false }} />
+              )}
               <section className="detail-section">
                 <h2>
                   <MessageSquare aria-hidden="true" /> Comments

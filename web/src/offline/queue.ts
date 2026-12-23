@@ -141,6 +141,21 @@ export async function cacheRead(path: string, value: unknown) {
 export async function readCached<T>(path: string) {
   return account ? storage<T>(`${account}:read:${path}`) : undefined;
 }
+// Drop account snapshots without losing locally queued writes.
+export async function clearCachedReads() {
+  if (!account) return;
+  const prefix = `${account}:read:`;
+  for (const key of memory.keys()) if (key.startsWith(prefix)) memory.delete(key);
+  const database = await db();
+  if (database)
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction('data', 'readwrite');
+      transaction.objectStore('data').delete(IDBKeyRange.bound(prefix, `${prefix}\uffff`));
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+}
 export async function clearOfflineData() {
   setOfflineAccount('');
   await serial;

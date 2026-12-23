@@ -21,7 +21,10 @@ const identity = vi.hoisted(() => ({
   user: { id: 0, email: 'structure@example.org' },
   auditUserId: 0,
 }));
-vi.mock('../../src/identity/context', () => ({ requireTasksSession: async () => identity }));
+vi.mock('../../src/identity/context', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  requireTasksSession: async () => identity,
+}));
 
 describe('task structure API on the Node SQLite / D1 SQL port', () => {
   let db: SqliteDatabase;

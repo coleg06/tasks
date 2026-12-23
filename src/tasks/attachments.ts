@@ -2,11 +2,8 @@ import type { Context } from 'hono';
 import type { TaskAppEnv } from '../app-env';
 import { requireTasksSession } from '../identity/context';
 import { auditStatement } from '../persistence/d1-audit';
-import {
-  D1_PROJECT_ACCESS,
-  D1_PROJECT_EDIT_ACCESS,
-  taskAttachmentsAvailable,
-} from '../persistence/d1-task-backend';
+import { taskAttachmentsAvailable } from '../persistence/d1-task-backend';
+import { placementsEnabled, taskProjectAccess } from '../persistence/task-placements';
 
 type AppContext = Context<TaskAppEnv>;
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -36,8 +33,8 @@ async function taskAccess(context: AppContext, edit: boolean) {
   const task =
     await context.env.DB.prepare(`SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id
     WHERE t.task_key=? AND t.archived_at IS NULL AND p.archived_at IS NULL
-    AND ${D1_PROJECT_ACCESS} ${edit ? `AND ${D1_PROJECT_EDIT_ACCESS}` : ''}`)
-      .bind(context.req.param('taskKey'), identity.user.id, ...(edit ? [identity.user.id] : []))
+    AND ${taskProjectAccess(placementsEnabled(context.env), edit)}`)
+      .bind(context.req.param('taskKey'), identity.user.id)
       .first<{ id: number }>();
   return task ? { taskId: task.id, userId: identity.user.id } : null;
 }
@@ -121,7 +118,9 @@ export async function uploadTaskAttachment(context: AppContext) {
     const results = await context.env.DB.batch([
       context.env.DB.prepare(`INSERT INTO task_attachments
         (attachment_key,task_id,uploaded_by_user_id,original_filename,content_type,size_bytes,checksum_sha256,storage_key)
-        SELECT ?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM task_attachments WHERE task_id=? AND deleted_at IS NULL)<25`).bind(
+        SELECT ?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM task_attachments WHERE task_id=? AND deleted_at IS NULL)<25
+        AND EXISTS (SELECT 1 FROM tasks t JOIN projects p ON p.id=t.project_id
+          WHERE t.id=? AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${taskProjectAccess(placementsEnabled(context.env), true)})`).bind(
         key,
         access.taskId,
         access.userId,
@@ -131,6 +130,8 @@ export async function uploadTaskAttachment(context: AppContext) {
         checksum,
         storageKey,
         access.taskId,
+        access.taskId,
+        access.userId,
       ),
       event(context, access.taskId, access.userId, 'attachment_uploaded', key),
       auditStatement(
@@ -218,10 +219,12 @@ export async function deleteTaskAttachment(context: AppContext) {
   if (!context.env.EVENT_ASSETS) return context.json({ error: 'storage_not_configured' }, 503);
   const row = await findAttachment(context, access.taskId);
   if (!row) return context.json({ error: 'not_found' }, 404);
-  await context.env.DB.batch([
+  const deleted = await context.env.DB.batch([
     context.env.DB.prepare(
-      `UPDATE task_attachments SET deleted_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE attachment_key=? AND deleted_at IS NULL`,
-    ).bind(row.attachment_key),
+      `UPDATE task_attachments SET deleted_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE attachment_key=? AND deleted_at IS NULL
+        AND EXISTS (SELECT 1 FROM tasks t JOIN projects p ON p.id=t.project_id
+        WHERE t.id=task_attachments.task_id AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${taskProjectAccess(placementsEnabled(context.env), true)})`,
+    ).bind(row.attachment_key, access.userId),
     event(context, access.taskId, access.userId, 'attachment_deleted', row.attachment_key),
     auditStatement(
       context,
@@ -234,6 +237,7 @@ export async function deleteTaskAttachment(context: AppContext) {
       true,
     ),
   ]);
+  if (!deleted[0]?.meta.changes) return context.json({ error: 'not_found' }, 404);
   await context.env.EVENT_ASSETS.delete(row.storage_key).catch(() => undefined);
   return context.body(null, 204);
 }

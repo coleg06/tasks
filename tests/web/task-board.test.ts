@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../../web/src/api/client';
 import type { TaskPatch, TaskSummary } from '../../web/src/api/types';
 import { groupTasks } from '../../web/src/tasks/grouping';
 import { TaskBoard } from '../../web/src/tasks/TaskBoard';
@@ -41,15 +43,19 @@ describe('TaskBoard', () => {
     if (patch) groups.push({ key: 'destination', label: 'Destination', tasks: [], patch });
     act(() =>
       root.render(
-        createElement(TaskBoard, {
-          groups,
-          canEdit: () => canEdit,
-          canCreate: () => canEdit,
-          canMoveTo: () => canMove,
-          hideProject: false,
-          onAdd,
-          onOpen,
-        }),
+        createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          createElement(TaskBoard, {
+            groups,
+            canEdit: () => canEdit,
+            canCreate: () => canEdit,
+            canMoveTo: () => canMove,
+            hideProject: false,
+            onAdd,
+            onOpen,
+          }),
+        ),
       ),
     );
   }
@@ -85,6 +91,46 @@ describe('TaskBoard', () => {
       container.querySelector<HTMLButtonElement>('[aria-label="Done"] .board-add')?.click(),
     );
     expect(onAdd).toHaveBeenCalledWith({ status: 'done' });
+  });
+  it('moves a project card through the placement API without changing its home', async () => {
+    const change = vi.spyOn(api, 'changePlacement').mockResolvedValue({ version: 2 });
+    try {
+      const groups = [
+        { key: '', label: 'Unsectioned', tasks: [task], patch: {} },
+        { key: 'next', label: 'Next', tasks: [], patch: { sectionKey: 'next' } },
+      ];
+      act(() =>
+        root.render(
+          createElement(
+            QueryClientProvider,
+            { client: new QueryClient() },
+            createElement(TaskBoard, {
+              groups,
+              canEdit: () => true,
+              canCreate: () => true,
+              canMoveTo: () => true,
+              hideProject: true,
+              sectionProject: 'BOARD',
+              manual: true,
+              onAdd,
+              onOpen,
+            }),
+          ),
+        ),
+      );
+      dragDrop('Next');
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(change).toHaveBeenCalledWith(task, {
+        action: 'move',
+        projectKey: 'BOARD',
+        sectionKey: 'next',
+      });
+      expect(state.mutate).not.toHaveBeenCalled();
+    } finally {
+      change.mockRestore();
+    }
   });
   it('patches a dropped task and offers the same move by select', () => {
     render();
@@ -136,16 +182,20 @@ describe('TaskBoard', () => {
   it('formats board dates using the preferred calendar rather than UTC rollover', () => {
     act(() =>
       root.render(
-        createElement(TaskBoard, {
-          groups: groupTasks([task], 'status'),
-          canEdit: () => true,
-          canCreate: () => true,
-          canMoveTo: () => true,
-          hideProject: false,
-          onOpen,
-          onAdd,
-          calendar: { now: new Date('2026-11-05T01:00:00Z'), timezone: 'America/Los_Angeles' },
-        }),
+        createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          createElement(TaskBoard, {
+            groups: groupTasks([task], 'status'),
+            canEdit: () => true,
+            canCreate: () => true,
+            canMoveTo: () => true,
+            hideProject: false,
+            onOpen,
+            onAdd,
+            calendar: { now: new Date('2026-11-05T01:00:00Z'), timezone: 'America/Los_Angeles' },
+          }),
+        ),
       ),
     );
     expect(container.querySelector('.board-due.is-today')?.textContent).toBe('Today');

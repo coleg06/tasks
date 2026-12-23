@@ -2,6 +2,7 @@ import { tenantProfile, tenantTitle } from '../../shared/tenant-profile';
 import { tenantExtensions } from '../../shared/tenant-profile-support';
 import type { Env } from '../env';
 import { participantAccess, participantsAvailable } from '../persistence/task-participants';
+import { placedAccess } from '../persistence/task-placements';
 import { outboundLinkOrigin } from '../runtime/identity-config';
 import {
   aggregateDigest,
@@ -205,7 +206,7 @@ export function taskNotificationAccessStatement(
            ) AND (
              p.visibility = 'workspace'
              OR wm.role IN ('owner','admin')
-             OR pm.user_id IS NOT NULL
+             OR pm.user_id IS NOT NULL OR ${placedAccess(env, 'wm.user_id')}
              ${participantClause}
              OR EXISTS (
                SELECT 1 FROM effective_user_permissions manage_up
@@ -318,7 +319,7 @@ export function taskNotificationOutboxStatement(
            ) AND (
              project.visibility = 'workspace'
              OR wm.role IN ('owner','admin')
-             OR pm.user_id IS NOT NULL
+             OR pm.user_id IS NOT NULL OR ${placedAccess(env, 'wm.user_id')}
              ${participants ? `OR ${participantAccess('wm.user_id')}` : ''}
              OR EXISTS (
                SELECT 1 FROM effective_user_permissions manage_up

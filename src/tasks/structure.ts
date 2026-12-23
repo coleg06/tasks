@@ -6,8 +6,10 @@ import { requireTasksSession } from '../identity/context';
 import { agileConstraintError, agileSchemaAvailable } from '../persistence/agile-schema';
 import { auditStatement } from '../persistence/d1-audit';
 import { D1_PROJECT_ACCESS, D1_PROJECT_EDIT_ACCESS } from '../persistence/d1-task-backend';
+import { placementsEnabled } from '../persistence/task-placements';
 import type { SqlStatement } from '../platform/ports';
 import { publishInvalidation } from '../realtime/api';
+import { changePlacement } from './placements';
 
 type AppContext = Context<TaskAppEnv>;
 export async function relationships(
@@ -149,6 +151,7 @@ export async function projectSections(c: AppContext) {
 }
 
 const reorderInput = z.object({
+  projectKey: z.string().trim().min(1).max(40).optional(),
   beforeTaskKey: z.string().nullable().optional(),
   afterTaskKey: z.string().nullable().optional(),
   sectionKey: z.string().nullable().optional(),
@@ -163,6 +166,18 @@ export async function reorderTask(c: AppContext) {
   if (!parsed.success) return c.json({ error: 'invalid_order' }, 400);
   const input = parsed.data;
   const isBacklogScope = input.sprintKey !== undefined || input.rankScope === 'backlog';
+  if (input.projectKey && (!placementsEnabled(c.env) || isBacklogScope))
+    return c.json({ error: 'invalid_order' }, 400);
+  if (input.projectKey) {
+    const match = c.req.header('If-Match');
+    if (match && !/^"[1-9]\d*"$/.test(match)) return c.json({ error: 'invalid_if_match' }, 400);
+    return changePlacement(
+      c,
+      identity,
+      { ...input, action: 'move', projectKey: input.projectKey },
+      match ? Number(match.slice(1, -1)) : undefined,
+    );
+  }
   const hasAgile = await agileSchemaAvailable(c.env.DB);
   if (isBacklogScope && !hasAgile) {
     return c.json(
@@ -174,7 +189,7 @@ export async function reorderTask(c: AppContext) {
     );
   }
   const task = await c.env.DB.prepare(
-    `SELECT t.id, t.project_id, t.section_id, t.parent_task_id, t.version${
+    `SELECT t.id, p.project_key, t.project_id, t.section_id, t.parent_task_id, t.version${
       hasAgile
         ? ', t.issue_type, t.sprint_id, (SELECT sprint_key FROM sprints WHERE id = t.sprint_id) AS sprint_key'
         : ''
@@ -185,6 +200,7 @@ export async function reorderTask(c: AppContext) {
     .bind(key, identity.user.id)
     .first<{
       id: number;
+      project_key: string;
       project_id: number;
       section_id: number | null;
       parent_task_id: number | null;
@@ -372,6 +388,14 @@ export async function reorderTask(c: AppContext) {
     });
   }
 
+  if (placementsEnabled(c.env)) {
+    return changePlacement(
+      c,
+      identity,
+      { ...input, action: 'move', projectKey: task.project_key },
+      expectedVersion,
+    );
+  }
   const relation = await relationships(c, task.project_id, null, input.sectionKey);
   if (relation.error) return c.json({ error: relation.error }, 400);
   const sectionId = input.sectionKey === undefined ? task.section_id : relation.sectionId;

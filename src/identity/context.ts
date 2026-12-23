@@ -1,7 +1,9 @@
 import type { Context } from 'hono';
 import { getCookie } from 'hono/cookie';
-import type { TaskAppEnv } from '../app-env';
+import { tenantProfile } from '../../shared/tenant-profile';
+import type { TaskAppEnv, TaskIdentity } from '../app-env';
 import { SESSION_COOKIE } from '../auth/session';
+import type { TaskAccessContext } from '../core/contracts';
 import { tenantRuntimeAdapters } from '../runtime/tenant-adapters';
 import { usesEnvTrustedUpstream } from './auth-mode';
 
@@ -26,4 +28,20 @@ export async function resolveTasksIdentity(context: AppContext, permission = 'ta
     ...(token ? { sessionToken: token } : {}),
     ...(trustedIdentity ? { trustedIdentity } : {}),
   });
+}
+
+export function taskAccessContext(identity: TaskIdentity): TaskAccessContext {
+  const email = identity.user.email.trim();
+  return {
+    identity: {
+      principal: {
+        reference: `user:${identity.user.id}`,
+        kind: email.toLowerCase() === tenantProfile.agent.email.toLowerCase() ? 'agent' : 'human',
+        name: email,
+        email,
+      },
+      // D1 access clauses remain authoritative; signed session claims are presentation hints.
+      permissions: [],
+    },
+  };
 }

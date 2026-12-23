@@ -309,6 +309,39 @@ export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpT
       );
     },
   );
+  if (taskBackend.capabilities?.projectCardinality === 'multiple')
+    server.registerTool(
+      'task_placement',
+      {
+        title: 'Change task placement',
+        description:
+          'Add a shared task to a project, move it within a section or between sections, or remove an additional placement. Read visible placements and version with task_get.',
+        inputSchema: z.strictObject({
+          task: taskReferenceSchema,
+          action: z.enum(['add', 'move', 'remove']),
+          projectKey: z.string().trim().min(1).max(40),
+          sectionKey: z.string().trim().min(1).max(80).nullable().optional(),
+          beforeTaskKey: z.string().trim().min(1).max(80).optional(),
+          afterTaskKey: z.string().trim().min(1).max(80).optional(),
+          version: z.number().int().positive().safe(),
+          idempotencyKey: idempotencyKeySchema,
+        }),
+        annotations: { destructiveHint: true, idempotentHint: true },
+      },
+      async ({ task, version, idempotencyKey, ...body }) => {
+        ensureWriteAccess(client);
+        const key = await resolveTaskKey(taskBackend, taskAccessContext, task);
+        return apiJson(callApi, `/api/agent/v1/tasks/${encodeURIComponent(key)}/placements`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'If-Match': `"${version}"`,
+            'Idempotency-Key': idempotencyKey,
+          },
+          body: JSON.stringify(body),
+        });
+      },
+    );
   server.registerTool(
     'task_reorder',
     {

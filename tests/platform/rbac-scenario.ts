@@ -13,6 +13,7 @@ import { provisionSignedInUser } from '../../src/auth/provision';
 import { signSession, verifySession } from '../../src/auth/session';
 import type { Env } from '../../src/env';
 import type { SqlDatabase } from '../../src/platform/ports';
+import { D1_SLOW_MS, D1_SUITE, D1_TEST_MS } from '../support/time-budgets';
 
 const legacy = tenantProfile.tasks.apiMode === 'legacy';
 const ORIGIN = 'http://tasks.invalid';
@@ -32,7 +33,7 @@ type Json = Record<string, any>;
  * neutral fixtures (`*@example.org`, `Pat Example`, generic role names).
  */
 export function describeRbacScenario(label: string, open: () => Promise<RbacBackend>) {
-  describe.skipIf(!legacy)(`roles and user administration on ${label}`, { timeout: 90_000 }, () => {
+  describe.skipIf(!legacy)(`roles and user administration on ${label}`, D1_SUITE, () => {
     let backend: RbacBackend;
     let env: Env;
     let counter = 0;
@@ -187,10 +188,10 @@ export function describeRbacScenario(label: string, open: () => Promise<RbacBack
         SESSION_SECRET: 'rbac-session-secret-0123456789abcdef0123456789abcd',
       } as unknown as Env;
       root = await newAdmin({ email: 'root@example.org', name: ['Root', 'Admin'] });
-    }, 120_000);
+    }, D1_SLOW_MS);
     afterAll(async () => {
       await backend?.dispose();
-    });
+    }, D1_TEST_MS);
 
     describe('built-in roles', () => {
       it('seeds the four built-ins with the documented mapping and assigns nobody', async () => {
@@ -1964,11 +1965,13 @@ export function describeRbacScenario(label: string, open: () => Promise<RbacBack
           `INSERT INTO user_roles (user_id, role_key)
            SELECT id, 'viewer' FROM users WHERE email LIKE 'synthetic%' AND CAST(substr(email, 10, 5) AS INTEGER) % 10 IN (0, 1)`,
         );
-      }, 120_000);
+      }, D1_SLOW_MS);
 
       const admin = () => root;
 
-      it('pages through every user once, in order, without loading them all', async () => {
+      it('pages through every user once, in order, without loading them all', {
+        timeout: D1_SLOW_MS,
+      }, async () => {
         const seen: string[] = [];
         let cursor: string | null = null;
         let pages = 0;
@@ -1991,7 +1994,7 @@ export function describeRbacScenario(label: string, open: () => Promise<RbacBack
         expect(new Set(seen).size).toBe(TOTAL);
         expect(seen).toEqual([...seen].sort());
         expect(pages).toBe(TOTAL / 100);
-      }, 120_000);
+      });
 
       it('searches name or email server-side', async () => {
         const byEmail = await request(admin(), 'GET', '/api/admin/directory?q=synthetic00042@');
@@ -2100,7 +2103,7 @@ export function describeRbacScenario(label: string, open: () => Promise<RbacBack
           roles: ['member'],
         });
         expect(roleAssign.body).toMatchObject({ changed: 100 });
-      }, 60_000);
+      });
     });
   });
 }

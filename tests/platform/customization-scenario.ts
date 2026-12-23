@@ -3,12 +3,13 @@ import { tenantProfile } from '../../shared/tenant-profile';
 import { app } from '../../src/app';
 import { signSession } from '../../src/auth/session';
 import type { Env } from '../../src/env';
+import { D1_SLOW_MS, D1_SUITE, D1_TEST_MS } from '../support/time-budgets';
 import type { AppBackend } from './app-scenario';
 
 // biome-ignore lint/suspicious/noExplicitAny: response fixtures are checked field by field
 type Json = Record<string, any>;
 export function describeCustomization(label: string, open: () => Promise<AppBackend>) {
-  describe(`customization on ${label}`, { timeout: 30000 }, () => {
+  describe(`customization on ${label}`, D1_SUITE, () => {
     let backend: AppBackend;
     let env: Env;
     const cookies: string[] = [];
@@ -17,12 +18,19 @@ export function describeCustomization(label: string, open: () => Promise<AppBack
       env.DB.prepare(sql)
         .bind(...args)
         .run();
-    const call = async (user: number, path: string, method = 'GET', body?: unknown) => {
+    const call = async (
+      user: number,
+      path: string,
+      method = 'GET',
+      body?: unknown,
+      headers: Record<string, string> = {},
+    ) => {
       const response = await app.request(
         `http://tasks.invalid/api/${path}`,
         {
           method,
           headers: {
+            ...headers,
             Cookie: cookies[user] ?? '',
             Origin: 'http://tasks.invalid',
             'X-CSRF-Token': 'c'.repeat(43),
@@ -69,8 +77,8 @@ export function describeCustomization(label: string, open: () => Promise<AppBack
           `${tenantProfile.security.cookiePrefix}_session=${token}; ${tenantProfile.security.cookiePrefix}_csrf=${'c'.repeat(43)}`,
         );
       }
-    }, 120000);
-    afterAll(async () => backend?.dispose());
+    }, D1_SLOW_MS);
+    afterAll(async () => backend?.dispose(), D1_TEST_MS);
     it('isolates personal labels, allows workspace labels, and checks attachments', async () => {
       for (const personal of [true, false])
         expect(
@@ -127,7 +135,7 @@ export function describeCustomization(label: string, open: () => Promise<AppBack
       ]);
       expect((await call(0, `labels/${privateLabel?.id}`, 'DELETE')).status).toBe(204);
       expect((await call(0, `tasks/${key}`)).body.task.labels).toEqual([]);
-    }, 30_000);
+    });
     it('rejects labels from another workspace and keeps creation retries stable', async () => {
       await run("INSERT INTO workspaces(workspace_key,name) VALUES('OTHER','Other workspace')");
       await run(
@@ -164,7 +172,7 @@ export function describeCustomization(label: string, open: () => Promise<AppBack
       expect(retry.status).toBe(200);
       expect(retry.body.task.key).toBe(first.body.task.key);
       expect(retry.body.task.labels).toEqual([]);
-    }, 30_000);
+    });
     it('scopes all saved filter CRUD to its owner and validates syntax', async () => {
       const created = await call(0, 'saved-filters', 'POST', {
         name: 'Today',
@@ -182,7 +190,7 @@ export function describeCustomization(label: string, open: () => Promise<AppBack
       ).toBe(200);
       expect((await call(0, 'saved-filters')).body.filters[0].query).toBe('tomorrow');
       expect((await call(0, path, 'DELETE')).status).toBe(204);
-    }, 30_000);
+    });
     it('rejects project cycles in SQL and supports favorite and archive lifecycle', async () => {
       for (const key of ['CUSTOM-A', 'CUSTOM-B'])
         await run(
@@ -227,6 +235,62 @@ export function describeCustomization(label: string, open: () => Promise<AppBack
           (await call(0, 'projects/CUSTOM-B/archive', 'POST', { archived: false })).status,
         ).toBe(200);
       }
-    }, 30_000);
+    });
+    it(
+      'places a task atomically with one list result and one audit event per operation',
+      async () => {
+        env.FEATURE_MODULES = 'tasks,projects,placements';
+        try {
+          const created = await call(0, 'tasks', 'POST', {
+            title: 'Shared record',
+            projectKey: tenantProfile.defaultProjectKey,
+            description: '',
+            status: 'not_started',
+            priority: null,
+            effort: null,
+            assigneeEmail: null,
+            dueDate: null,
+            taskTypes: [],
+          });
+          const key = created.body.task.key;
+          expect(
+            (
+              await call(0, 'projects', 'POST', {
+                key: 'SECOND',
+                name: 'Second',
+                visibility: 'private',
+              })
+            ).status,
+          ).toBe(201);
+          const change = (action: string, version: number) =>
+            call(
+              0,
+              `tasks/${key}/placements`,
+              'POST',
+              { action, projectKey: 'SECOND' },
+              { 'If-Match': `"${version}"`, 'Idempotency-Key': `placement-${action}` },
+            );
+          expect((await change('add', 1)).status).toBe(200);
+          expect((await change('add', 1)).status).toBe(200);
+          expect((await call(0, 'tasks?view=all&q=Shared%20record')).body.tasks).toHaveLength(1);
+          expect((await call(0, 'tasks?view=all&project=SECOND')).body.tasks).toHaveLength(1);
+          expect((await change('move', 2)).status).toBe(200);
+          expect((await change('remove', 3)).status).toBe(200);
+          expect((await call(0, 'tasks?view=all&project=SECOND')).body.tasks).toHaveLength(0);
+          expect(
+            (
+              await env.DB.prepare(
+                "SELECT id FROM audit_events WHERE entity_key=? AND action LIKE 'task.placement_%'",
+              )
+                .bind(key)
+                .all()
+            ).results,
+          ).toHaveLength(3);
+        } finally {
+          delete env.FEATURE_MODULES;
+        }
+      },
+      D1_SLOW_MS,
+    );
   });
 }

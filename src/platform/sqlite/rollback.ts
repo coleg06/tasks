@@ -19,6 +19,7 @@ const featureMigrations = [
   '0033_portal_event_work_intents.sql',
   '0034_jira_projects_sprints_issues.sql',
   '0035_task_participants.sql',
+  '0036_task_placements.sql',
 ];
 
 /** Offline rollback only. The complete pre-rollback database is retained in a required backup. */
@@ -32,7 +33,7 @@ export function rollbackTo110(
     throw new Error('Apply all migrations before rollback');
   const added = migrations.filter((m) => m.name >= '0021_').map((m) => m.name);
   if (JSON.stringify(added) !== JSON.stringify(featureMigrations)) {
-    throw new Error('Rollback supports only the bundled migration set through 0035');
+    throw new Error('Rollback supports only the bundled migration set through 0036');
   }
   // VACUUM INTO creates a consistent, complete snapshot and refuses an existing nonempty file.
   // Do this before any destructive statement; all writers/schedulers must already be stopped.
@@ -45,7 +46,13 @@ export function rollbackTo110(
   }
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.exec(`DROP TRIGGER tasks_revoke_participants_on_move;
+    db.exec(`DROP VIEW active_task_placements;
+      DROP TRIGGER tasks_revoke_placements_on_move;
+      DROP TRIGGER projects_revoke_placements;
+      DROP TRIGGER sections_delete_placements;
+      DROP TRIGGER sections_archive_placements;
+      DROP TABLE task_placements;
+      DROP TRIGGER tasks_revoke_participants_on_move;
       DROP VIEW active_task_participants;
       DROP VIEW task_participant_candidates;
       DROP TABLE task_participants;

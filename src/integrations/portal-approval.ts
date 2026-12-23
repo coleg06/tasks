@@ -11,6 +11,7 @@ import { requireTasksSession } from '../identity/context';
 import { sha256Hex } from '../mobile/assertion';
 import { agileSchemaAvailable, issueKeyAssignmentStatements } from '../persistence/agile-schema';
 import { D1_PROJECT_ACCESS, singleTaskAccess } from '../persistence/d1-task-backend';
+import { placementsEnabled } from '../persistence/task-placements';
 import { publicOrigin } from '../runtime/identity-config';
 import { requesterStatements } from '../tasks/participants';
 import { sortKey } from '../tasks/service';
@@ -571,7 +572,11 @@ export async function redirectPortalApprovalRequest(context: AppContext) {
     .bind(sourceSystem, id)
     .first<{ task_key: string }>();
   if (task) {
-    const access = await singleTaskAccess(context.env.DB, identity.user.id);
+    const access = await singleTaskAccess(
+      context.env.DB,
+      identity.user.id,
+      placementsEnabled(context.env),
+    );
     const accessible =
       await context.env.DB.prepare(`SELECT t.task_key FROM tasks t JOIN projects p ON p.id = t.project_id
       WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${access.sql}`)

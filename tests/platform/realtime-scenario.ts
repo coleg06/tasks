@@ -4,14 +4,17 @@ import { app } from '../../src/app';
 import { signSession } from '../../src/auth/session';
 import type { Env } from '../../src/env';
 import { SseHub } from '../../src/realtime/sse-hub';
+import { D1_SLOW_MS, D1_SUITE, D1_TEST_MS } from '../support/time-budgets';
 import type { AppBackend } from './app-scenario';
 
 const origin = 'http://tasks.invalid';
 const csrf = 'c'.repeat(43);
 
 /** Same authorization/delivery contract on SQLite and Workers D1. */
+const legacy = tenantProfile.tasks.apiMode === 'legacy';
+
 export function describeRealtimeScenario(label: string, open: () => Promise<AppBackend>) {
-  describe.skipIf(tenantProfile.tasks.apiMode !== 'legacy')(`realtime on ${label}`, () => {
+  describe.skipIf(!legacy)(`realtime on ${label}`, D1_SUITE, () => {
     let backend: AppBackend;
     let env: Env;
     const hub = new SseHub();
@@ -95,11 +98,11 @@ export function describeRealtimeScenario(label: string, open: () => Promise<AppB
           .bind(key, key, visibility, type, owner, tenantProfile.workspaceKey)
           .run();
       }
-    }, 120_000);
+    }, D1_SLOW_MS);
     afterAll(async () => {
       hub.close();
       await backend?.dispose();
-    }, 30_000);
+    }, D1_TEST_MS);
 
     it('rejects unauthenticated, cross-origin, null-origin and missing-origin subscriptions', async () => {
       expect((await call('/api/realtime/events', 9)).status).toBe(401);
@@ -110,7 +113,7 @@ export function describeRealtimeScenario(label: string, open: () => Promise<AppB
       ]) {
         expect((await call('/api/realtime/events', 0, { headers })).status).toBe(403);
       }
-    }, 30_000);
+    });
 
     it('authenticates same-origin browser GETs, applies hardening and cleans up canceled streams', async () => {
       const response = await call('/api/realtime/events', 0, {
@@ -121,7 +124,7 @@ export function describeRealtimeScenario(label: string, open: () => Promise<AppB
       expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
       await response.body?.cancel();
       expect(hub.connectionCount).toBe(0);
-    }, 30_000);
+    });
 
     it('delivers create/update/comment/delete invalidations to both users without content', async () => {
       for (const user of [0, 1]) {
@@ -176,7 +179,7 @@ export function describeRealtimeScenario(label: string, open: () => Promise<AppB
           .status,
       ).toBe(204);
       for (const reader of streams) expect(await frame(reader)).toContain('"entityType":"comment"');
-    }, 30_000);
+    });
 
     it('filters private/personal identifiers and rechecks changed memberships on every delivery', async () => {
       const owner = streams[0];
@@ -224,6 +227,6 @@ export function describeRealtimeScenario(label: string, open: () => Promise<AppB
       expect(await frame(member)).toContain('LIVE');
       for (const reader of streams) await reader.cancel();
       expect(hub.connectionCount).toBe(0);
-    }, 30_000);
+    });
   });
 }

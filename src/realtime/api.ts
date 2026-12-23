@@ -4,6 +4,7 @@ import type { TaskAppEnv } from '../app-env';
 import type { Env } from '../env';
 import { requireTasksSession } from '../identity/context';
 import { D1_PROJECT_ACCESS } from '../persistence/d1-task-backend';
+import { placementsEnabled } from '../persistence/task-placements';
 import type { RealtimeInvalidation } from '../platform/ports';
 import { publicOrigin } from '../runtime/identity-config';
 
@@ -78,6 +79,21 @@ export async function publishInvalidation(
     }
     projectKey = entityType === 'project' ? entityKey : projectKey;
     if (!projectKey) return;
+    if (placementsEnabled(context.env) && entityType !== 'project') {
+      const placed = await context.env.DB.prepare(
+        `SELECT p.project_key FROM active_task_placements x JOIN projects p ON p.id=x.project_id JOIN tasks t ON t.id=x.task_id WHERE t.task_key=? AND p.archived_at IS NULL`,
+      )
+        .bind(entityKey)
+        .all<{ project_key: string }>();
+      for (const row of placed.results)
+        await hub.publish({
+          scope: 'project',
+          projectKey: row.project_key,
+          entityType,
+          entityKey,
+          updatedAt: new Date().toISOString(),
+        });
+    }
     await hub.publish({
       scope: 'project',
       projectKey,

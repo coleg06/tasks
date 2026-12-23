@@ -1,3 +1,6 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { ChevronDown, ChevronUp } from 'lucide-react';
+import { api } from '../api/client';
 import { usePatchTask } from '../api/queries';
 import type { TaskPatch, TaskSummary } from '../api/types';
 import { Avatar, dueTone, formatDue, PriorityDot } from '../ui/fields';
@@ -12,6 +15,8 @@ import {
 
 export function TaskBoard({
   groups,
+  sectionProject,
+  manual,
   calendar,
   canEdit,
   canCreate,
@@ -21,6 +26,8 @@ export function TaskBoard({
   onAdd,
 }: {
   groups: TaskGroup[];
+  sectionProject?: string | undefined;
+  manual?: boolean;
   calendar?: { now: Date; timezone: string };
   canEdit: (task: TaskSummary) => boolean;
   canCreate: (group: TaskGroup) => boolean;
@@ -30,7 +37,37 @@ export function TaskBoard({
   onAdd: (patch: TaskPatch) => void;
 }) {
   const mutation = usePatchTask();
-  function move(task: TaskSummary, group: TaskGroup) {
+  const client = useQueryClient();
+  const placement = useMutation({
+    mutationFn: ({
+      task,
+      group,
+      before,
+    }: {
+      task: TaskSummary;
+      group: TaskGroup;
+      before: string | undefined;
+    }) =>
+      api.changePlacement(task, {
+        action: 'move',
+        projectKey: sectionProject ?? '',
+        sectionKey: group.key || null,
+        ...(before ? { beforeTaskKey: before } : {}),
+      }),
+    onSettled: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['tasks'] }),
+        client.invalidateQueries({ queryKey: ['task'] }),
+      ]);
+    },
+  });
+  const busy = mutation.isPending || placement.isPending;
+  function move(task: TaskSummary, group: TaskGroup, before?: string) {
+    if (sectionProject) {
+      if (!busy && canEdit(task) && canMoveTo(group) && task.key !== before)
+        placement.mutate({ task, group, before });
+      return;
+    }
     if (
       !canEdit(task) ||
       !canMoveTo(group) ||
@@ -55,7 +92,9 @@ export function TaskBoard({
   }
   return (
     <>
-      {mutation.isError ? <p role="alert">Could not move task. Please try again.</p> : null}
+      {mutation.isError || placement.isError ? (
+        <p role="alert">Could not move task. Please try again.</p>
+      ) : null}
       <section className="task-board" aria-label="Task board">
         {groups.map((group) => (
           <section
@@ -63,7 +102,7 @@ export function TaskBoard({
             key={group.key}
             aria-label={group.label}
             onDragOver={(event) => {
-              if (canMoveTo(group) && !mutation.isPending) event.preventDefault();
+              if (canMoveTo(group) && !busy) event.preventDefault();
             }}
             onDrop={(event) => {
               event.preventDefault();
@@ -83,14 +122,22 @@ export function TaskBoard({
               </span>
             </header>
             <div className="board-cards">
-              {group.tasks.map((task) => (
+              {group.tasks.map((task, index) => (
                 <article
                   className="board-card"
                   key={task.key}
                   data-task-key={task.key}
-                  draggable={canEdit(task) && !mutation.isPending}
+                  draggable={canEdit(task) && !busy}
+                  onDrop={(event) => {
+                    if (!sectionProject || !manual) return;
+                    event.stopPropagation();
+                    event.preventDefault();
+                    const key = event.dataTransfer.getData('text/plain');
+                    const moving = groups.flatMap((g) => g.tasks).find((t) => t.key === key);
+                    if (moving) move(moving, group, task.key);
+                  }}
                   onDragStart={(event) => {
-                    if (!canEdit(task) || mutation.isPending) {
+                    if (!canEdit(task) || busy) {
                       event.preventDefault();
                       return;
                     }
@@ -102,6 +149,31 @@ export function TaskBoard({
                     <IssueTypeIcon type={task.issueType} size={13} />
                     <IssueKeyChip task={task} />
                     <StoryPointsBadge points={task.storyPoints} />
+                    {sectionProject && task.placements && task.placements.length > 1 ? (
+                      <small>{task.placements.length} projects</small>
+                    ) : null}
+                    {sectionProject && manual && canEdit(task) && group.tasks.length > 1 && (
+                      <span className="board-order">
+                        <button
+                          type="button"
+                          className="button-quiet"
+                          aria-label={`Move ${task.title} up`}
+                          disabled={busy || index === 0}
+                          onClick={() => move(task, group, group.tasks[index - 1]?.key)}
+                        >
+                          <ChevronUp size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          className="button-quiet"
+                          aria-label={`Move ${task.title} down`}
+                          disabled={busy || index === group.tasks.length - 1}
+                          onClick={() => move(task, group, group.tasks[index + 2]?.key)}
+                        >
+                          <ChevronDown size={15} />
+                        </button>
+                      </span>
+                    )}
                   </div>
                   <button
                     className="board-card-title"
@@ -133,7 +205,7 @@ export function TaskBoard({
                       <button
                         type="button"
                         className="button-quiet"
-                        disabled={mutation.isPending || task.status === 'done'}
+                        disabled={busy || task.status === 'done'}
                         onClick={() =>
                           mutation.mutate({ key: task.key, patch: { status: 'done' } })
                         }
@@ -143,7 +215,7 @@ export function TaskBoard({
                       <select
                         aria-label={`Move ${task.title} to`}
                         value={group.key}
-                        disabled={mutation.isPending}
+                        disabled={busy}
                         onChange={(event) => {
                           const destination = groups.find((row) => row.key === event.target.value);
                           if (destination) move(task, destination);

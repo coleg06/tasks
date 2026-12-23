@@ -14,5 +14,11 @@
     "exactOptionalPropertyTypes": true,
     "skipLibCheck": true
   },
-  "include": ["shared/**/*.ts", "web/src/**/*.ts", "web/src/**/*.tsx", "tests/web/**/*.ts"]
+  "include": [
+    "shared/**/*.ts",
+    "web/src/**/*.ts",
+    "web/src/**/*.tsx",
+    "tests/web/**/*.ts",
+    "tests/support/time-budgets.ts"
+  ]
 }

@@ -1,4 +1,5 @@
 import type { Env } from '../env';
+import { D1_PROJECT_ACCESS, placementsEnabled } from '../persistence/task-placements';
 import { aggregateDigest, emailFrequencyFor, mapEmailBatch } from './delivery';
 import {
   eventUrl,
@@ -89,7 +90,7 @@ export async function sendDeadlineNotifications(env: Env, now = new Date()) {
     const dueDate = isoDate(addDays(today, days));
     return [
       env.DB.prepare(
-        `SELECT t.task_key, t.title, t.assignee_user_id, p.name AS project_name
+        `SELECT t.task_key, t.title, t.assignee_user_id, ${placementsEnabled(env) ? `CASE WHEN ${D1_PROJECT_ACCESS.replace('?', 'u.id')} THEN p.name ELSE 'Shared task' END` : 'p.name'} AS project_name
          FROM tasks t JOIN users u ON u.id = t.assignee_user_id
          JOIN projects p ON p.id = t.project_id
          WHERE t.due_date = ? AND t.status NOT IN ('done') AND t.archived_at IS NULL

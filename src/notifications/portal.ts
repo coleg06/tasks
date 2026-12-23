@@ -2,6 +2,7 @@ import { tenantProfile } from '../../shared/tenant-profile';
 import { tenantExtensions } from '../../shared/tenant-profile-support';
 import type { Env } from '../env';
 import { participantAccess, participantsAvailable } from '../persistence/task-participants';
+import { placedAccess } from '../persistence/task-placements';
 
 const encoder = new TextEncoder();
 
@@ -121,7 +122,7 @@ export async function deliverTaskAlertOutboxEvent(env: Env, event: TaskAlertOutb
 
 // Shared by the staged task receiver and both authorization checks during outbox retry.
 // Requires the users u, tasks t, projects p, workspace_members wm and project_members pm joins.
-export function taskAlertAccess(participantClause = '') {
+export function taskAlertAccess(env: Env, participantClause = '') {
   return `t.archived_at IS NULL AND p.archived_at IS NULL
        AND EXISTS (
          SELECT 1 FROM effective_user_permissions view_up
@@ -138,7 +139,7 @@ export function taskAlertAccess(participantClause = '') {
            ) AND (
              p.visibility = 'workspace'
              OR wm.role IN ('owner','admin')
-             OR pm.user_id IS NOT NULL
+             OR pm.user_id IS NOT NULL OR ${placedAccess(env, 'u.id')}
              ${participantClause ? `OR (${participantClause})` : ''}
              OR EXISTS (
                SELECT 1 FROM effective_user_permissions manage_up
@@ -186,7 +187,7 @@ export async function retryTaskAlertOutbox(env: Env) {
          LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = u.id
          WHERE u.id = notification_outbox.user_id
            AND u.status = 'active' AND u.portal_db_id IS NOT NULL
-           AND ${taskAlertAccess(participantRule('notification_outbox'))}
+           AND ${taskAlertAccess(env, participantRule('notification_outbox'))}
            AND ${ministryAccess('notification_outbox')}
        )`,
   ).run();
@@ -201,7 +202,7 @@ export async function retryTaskAlertOutbox(env: Env) {
      LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = u.id
      WHERE o.status IN ('pending','failed') AND o.available_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now')
        AND o.entity_type = 'task' AND u.status = 'active' AND u.portal_db_id IS NOT NULL
-       AND ${taskAlertAccess(participantRule('o'))}
+       AND ${taskAlertAccess(env, participantRule('o'))}
        AND ${ministryAccess('o')}
      ORDER BY o.available_at, o.id LIMIT 50`,
   ).all<{

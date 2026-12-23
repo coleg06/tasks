@@ -9,6 +9,7 @@ import type {
 import type { Env } from '../env';
 import { SessionIdentityProvider } from '../identity/session';
 import { D1TaskReadBackend } from '../persistence/d1-task-backend';
+import { placementsEnabled } from '../persistence/task-placements';
 import { tenantConfigurationIsVerified } from '../tenancy/configuration';
 
 export type RuntimeResolvedIdentity = ResolvedIdentity & {
@@ -63,6 +64,6 @@ export const tenantRuntimeAdapters: TenantRuntimeAdapters = {
     return { ...resolved, legacyTaskIdentity: resolved.taskIdentity };
   },
   createTaskReadBackend(env) {
-    return new D1TaskReadBackend(env.DB);
+    return new D1TaskReadBackend(env.DB, placementsEnabled(env));
   },
 };

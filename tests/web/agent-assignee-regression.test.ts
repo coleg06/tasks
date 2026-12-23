@@ -14,6 +14,7 @@ import type {
 } from '../../web/src/api/types';
 import { TaskCreateSheet } from '../../web/src/tasks/TaskCreateSheet';
 import { TaskDetail } from '../../web/src/tasks/TaskDetail';
+import { APP_TEST_MS } from '../support/time-budgets';
 
 const agent = tenantProfile.agent satisfies Assignee;
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -115,7 +116,9 @@ afterEach(() => {
 });
 
 describe('Agent assignee regression', () => {
-  it('shows Agent in the create and detail assignment controls', async () => {
+  it('shows Agent in the create and detail assignment controls', {
+    timeout: APP_TEST_MS,
+  }, async () => {
     const assignees = [agent];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);

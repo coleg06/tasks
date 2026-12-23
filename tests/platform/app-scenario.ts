@@ -7,6 +7,7 @@ import { MCP_GATEWAY_HEADER } from '../../src/mcp/auth';
 import * as notifications from '../../src/notifications/email';
 import { D1TaskReadBackend } from '../../src/persistence/d1-task-backend';
 import type { SqlDatabase } from '../../src/platform/ports';
+import { D1_SLOW_MS, D1_SUITE, D1_TEST_MS } from '../support/time-budgets';
 
 const legacy = tenantProfile.tasks.apiMode === 'legacy';
 const ORIGIN = 'http://tasks.invalid';
@@ -24,7 +25,7 @@ export interface AppBackend {
  * assume a direct row count: the optimistic-concurrency PATCH and the portal-support ingest.
  */
 export function describeAppScenario(label: string, open: () => Promise<AppBackend>) {
-  describe.skipIf(!legacy)(`application on ${label}`, () => {
+  describe.skipIf(!legacy)(`application on ${label}`, D1_SUITE, () => {
     let backend: AppBackend;
     let env: Env;
     let cookie = '';
@@ -71,12 +72,14 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
       const token = await signSession(env, { id: Number(user?.id), email }, keys);
       const prefix = tenantProfile.security.cookiePrefix;
       cookie = `${prefix}_session=${token}; ${prefix}_csrf=${CSRF}`;
-    }, 120_000);
+    }, D1_SLOW_MS);
     afterAll(async () => {
       await backend?.dispose();
-    });
+    }, D1_TEST_MS);
 
-    it('round-trips independent planning, audits edits, and supports legacy date clears', async () => {
+    it('round-trips independent planning, audits edits, and supports legacy date clears', {
+      timeout: D1_SLOW_MS,
+    }, async () => {
       const input = {
         title: 'Planning contract',
         description: '',
@@ -150,7 +153,7 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
         body: JSON.stringify({ ...input, dueDate: null }),
       });
       expect(badCreate.status).toBe(400);
-    }, 30_000);
+    });
 
     it('atomically advances recurring completions, rejects stale versions and supports permanent completion', async () => {
       const created = await call('/api/tasks', {
@@ -237,7 +240,7 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
         status: 'done',
         recurrence: null,
       });
-    }, 30_000);
+    });
 
     it('finishes the last occurrence at untilDate and leaves non-recurring completions unchanged', async () => {
       for (const recurrence of [
@@ -277,7 +280,7 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
         });
         expect(result.task.completedAt).not.toBeNull();
       }
-    }, 30_000);
+    });
 
     it('reports the release on the session bootstrap', async () => {
       const configured = { ...env, GOOGLE_CLIENT_ID: 'scenario', GOOGLE_CLIENT_SECRET: 'scenario' };
@@ -410,9 +413,11 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
       });
       expect(agentReads).toBe(1);
       expect(batchSizes).toEqual([3]);
-    }, 30_000);
+    });
 
-    it('archives, restores and bulk edits with versions, history, audit, and per-task access', async () => {
+    it('archives, restores and bulk edits with versions, history, audit, and per-task access', {
+      timeout: D1_SLOW_MS,
+    }, async () => {
       const create = async (title: string) => {
         const response = await call('/api/tasks', {
           method: 'POST',
@@ -576,7 +581,7 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
         ],
       });
       expect(await state()).toEqual(before);
-    }, 30_000);
+    });
 
     it('commits a task PATCH instead of reporting a version conflict', async () => {
       const created = await call('/api/tasks', {
@@ -634,9 +639,11 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
         body: JSON.stringify({ body: 'a comment', mutationKey: `scenario-${task.key}` }),
       });
       expect([200, 201]).toContain(comment.status);
-    }, 30_000);
+    });
 
-    it('limits a participant to one conversation and revokes the grant immediately', async () => {
+    it('limits a participant to one conversation and revokes the grant immediately', {
+      timeout: D1_SLOW_MS,
+    }, async () => {
       const run = (sql: string, ...params: unknown[]) =>
         env.DB.prepare(sql)
           .bind(...params)
@@ -862,7 +869,7 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
       ).toEqual({
         changes_json: JSON.stringify({ userId: user.id, reason: 'project_changed' }),
       });
-    }, 90_000);
+    });
 
     it.runIf(tenantProfile.capabilities.portalSupport)(
       'records a new portal support ticket once, with history and audit',

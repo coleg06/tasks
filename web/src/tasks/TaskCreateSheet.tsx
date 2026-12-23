@@ -172,6 +172,9 @@ export function TaskCreateSheet({
         mutationKey,
         description: description.trim(),
         projectKey,
+        ...(projectKey === initialProjectKey && initialValues?.sectionKey
+          ? { sectionKey: initialValues.sectionKey }
+          : {}),
         status,
         priority: priority || null,
         effort: effort || null,

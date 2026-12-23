@@ -21,6 +21,13 @@ export function useHotkeys(bindings: Hotkey[]) {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
+      // Native activation must win over the task list's Enter shortcut.
+      if (
+        event.key === 'Enter' &&
+        event.target instanceof Element &&
+        event.target.closest('button,a,summary,[role="button"]')
+      )
+        return;
       const typing = isTyping(event.target);
       const combo = event.metaKey || event.ctrlKey ? `mod+${event.key.toLowerCase()}` : null;
 

@@ -108,9 +108,14 @@ describe('SQLite rollback to the actual v1.10.0 migration checker', () => {
         INSERT INTO task_key_aliases(alias,task_id) SELECT 'OLD-99', id FROM tasks WHERE task_key='agile-rollback';`);
       db.exec(`INSERT INTO task_participants(task_id,user_id,added_by_user_id)
         SELECT id,created_by_user_id,created_by_user_id FROM tasks WHERE task_key='agile-rollback'`);
+      db.exec(`INSERT INTO projects(workspace_id,project_key,name,created_by_user_id)
+        SELECT workspace_id,'SECONDARY','Secondary',created_by_user_id FROM tasks WHERE task_key='agile-rollback';
+        INSERT INTO task_placements(task_id,project_id)
+        SELECT t.id,p.id FROM tasks t,projects p WHERE t.task_key='agile-rollback' AND p.project_key='SECONDARY';`);
       expect(rollbackTo110(db, migrations, backupPath).rolledBack).toHaveLength(
         migrations.filter((m) => m.name >= '0021_').length,
       );
+      expect(() => db.prepare('SELECT * FROM task_placements')).toThrow();
       expect(() => db.prepare('SELECT * FROM task_participants')).toThrow();
       expect(() => db.prepare('SELECT * FROM sprints')).toThrow();
       expect(() => db.prepare('SELECT * FROM task_key_aliases')).toThrow();
@@ -158,6 +163,7 @@ describe('SQLite rollback to the actual v1.10.0 migration checker', () => {
       db.exec("UPDATE users SET status='disabled' WHERE email='rollback@example.org'");
       db.exec("UPDATE users SET status='active' WHERE email='rollback@example.org'");
       const snapshot = new DatabaseSync(backupPath);
+      expect(snapshot.prepare('SELECT * FROM active_task_placements').all()).toHaveLength(1);
       try {
         expect(
           snapshot
@@ -274,6 +280,7 @@ describe('SQLite rollback to the actual v1.10.0 migration checker', () => {
       expect(runMigrations(db, migrations).applied).toEqual(
         migrations.filter((m) => m.name >= '0021_').map((m) => m.name),
       );
+      expect(db.prepare('SELECT * FROM active_task_placements').all()).toEqual([]);
       expect(db.prepare('SELECT * FROM active_task_participants').all()).toEqual([]);
       expect(db.prepare('SELECT timezone, task_creation_mode FROM user_preferences').get()).toEqual(
         { timezone: 'UTC', task_creation_mode: 'quick' },

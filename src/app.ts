@@ -166,6 +166,7 @@ import {
   savedFiltersApi,
 } from './tasks/customization';
 import { manageParticipants } from './tasks/participants';
+import { managePlacement } from './tasks/placements';
 import { registerReminderRoutes } from './tasks/reminders';
 import {
   completeSprint,
@@ -906,6 +907,7 @@ app.get('/api/agent/v1/projects/:projectKey/sections', projectSections);
 app.post('/api/agent/v1/projects/:projectKey/sections', projectSections);
 app.patch('/api/agent/v1/projects/:projectKey/sections/:sectionKey', projectSections);
 app.delete('/api/agent/v1/projects/:projectKey/sections/:sectionKey', projectSections);
+app.post('/api/agent/v1/tasks/:taskKey/placements', managePlacement);
 app.post('/api/agent/v1/tasks/:taskKey/reorder', reorderTask);
 app.get('/api/agent/v1/labels', labelsApi);
 app.post('/api/agent/v1/labels', labelsApi);
@@ -971,6 +973,7 @@ app.put('/api/tasks/:taskKey/participants/:userId', manageParticipants);
 app.delete('/api/tasks/:taskKey/participants/:userId', manageParticipants);
 app.post('/api/tasks/:taskKey/comments', createComment);
 app.delete('/api/tasks/:taskKey/comments/:commentId', deleteComment);
+app.post('/api/tasks/:taskKey/placements', managePlacement);
 app.post('/api/tasks/:taskKey/reorder', reorderTask);
 app.get('/api/projects/:projectKey/sections', projectSections);
 app.post('/api/projects/:projectKey/sections', projectSections);

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SqlDatabase } from '../../src/platform/ports';
+import { D1_SLOW_MS, D1_SUITE, D1_TEST_MS } from '../support/time-budgets';
 
 export interface SqlBackendHandle {
   db: SqlDatabase;
@@ -14,16 +15,16 @@ const unique = (prefix: string) => `${prefix}-${process.pid}-${Date.now()}-${++c
  * every file in migrations/ has already been applied from an empty store.
  */
 export function describeSqlContract(label: string, open: () => Promise<SqlBackendHandle>) {
-  describe(`SQL contract: ${label}`, () => {
+  describe(`SQL contract: ${label}`, D1_SUITE, () => {
     let handle: SqlBackendHandle;
     let db: SqlDatabase;
     beforeAll(async () => {
       handle = await open();
       db = handle.db;
-    }, 120_000);
+    }, D1_SLOW_MS);
     afterAll(async () => {
       await handle?.dispose();
-    });
+    }, D1_TEST_MS);
 
     async function insertUser(email = `${unique('u')}@example.test`) {
       const result = await db.prepare('INSERT INTO users (email) VALUES (?)').bind(email).run();

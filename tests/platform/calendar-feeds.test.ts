@@ -8,7 +8,8 @@ import { SqliteDatabase } from '../../src/platform/sqlite/driver';
 import { readMigrations, runMigrations } from '../../src/platform/sqlite/migrate';
 import { effectiveMigrationsDirectory } from '../support/migrations';
 
-vi.mock('../../src/identity/context', () => ({
+vi.mock('../../src/identity/context', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   requireTasksSession: vi.fn(async () => ({ user: { id: 999 } })),
 }));
 describe('calendar feed bearer authorization', () => {

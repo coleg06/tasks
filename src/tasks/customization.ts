@@ -6,6 +6,8 @@ import type { TaskAppEnv } from '../app-env';
 import { requireTasksSession } from '../identity/context';
 import { auditStatement } from '../persistence/d1-audit';
 import { D1_PROJECT_ACCESS } from '../persistence/d1-task-backend';
+import { placementsEnabled } from '../persistence/task-placements';
+import { publishInvalidation } from '../realtime/api';
 
 type C = Context<TaskAppEnv>;
 const color = z.enum(PROJECT_COLORS).nullable().optional();
@@ -203,7 +205,20 @@ export async function projectArchive(c: C) {
     .bind(c.req.param('projectKey'), i.user.id)
     .first<{ id: number }>();
   if (!p) return c.json({ error: 'not_found' }, 404);
-  await c.env.DB.batch([
+  // Read the linked boards on the active side of the transition.
+  const linked = placementsEnabled(c.env)
+    ? [
+        c.env.DB.prepare(`WITH affected AS (
+    SELECT id FROM tasks WHERE project_id=?
+    UNION SELECT task_id FROM active_task_placements WHERE project_id=?
+  ) SELECT p.project_key FROM projects p WHERE p.id IN (
+    SELECT project_id FROM tasks WHERE id IN (SELECT id FROM affected)
+    UNION SELECT project_id FROM active_task_placements WHERE task_id IN (SELECT id FROM affected)
+  ) AND p.id<>?`).bind(p.id, p.id, p.id),
+      ]
+    : [];
+  const results = await c.env.DB.batch<{ project_key: string }>([
+    ...(input.data.archived ? linked : []),
     c.env.DB.prepare(
       `UPDATE projects SET archived_at=CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE NULL END,updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`,
     ).bind(input.data.archived ? 1 : 0, p.id),
@@ -215,7 +230,13 @@ export async function projectArchive(c: C) {
       'project.archived',
       input.data,
     ),
+    ...(input.data.archived ? [] : linked),
   ]);
+  if (linked.length) {
+    for (const row of results[input.data.archived ? 0 : 2]?.results ?? [])
+      await publishInvalidation(c, 'project', row.project_key);
+    await publishInvalidation(c, 'project', c.req.param('projectKey') ?? '');
+  }
   return c.json({ ok: true });
 }
 

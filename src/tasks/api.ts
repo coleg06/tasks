@@ -11,8 +11,7 @@ import { tenantProfile } from '../../shared/tenant-profile';
 import { readUserTimezone } from '../account/timezone';
 import { isUniqueViolation } from '../admin/rbac';
 import type { TaskAppEnv, TaskIdentity } from '../app-env';
-import type { TaskAccessContext } from '../core/contracts';
-import { requireTasksSession } from '../identity/context';
+import { requireTasksSession, taskAccessContext } from '../identity/context';
 import { deliverTaskWebhooks } from '../integrations/webhooks';
 import { logApplicationError } from '../logging';
 import {
@@ -45,6 +44,11 @@ import {
   d1TaskColumns as taskColumns,
 } from '../persistence/d1-task-backend';
 import { participantsAvailable } from '../persistence/task-participants';
+import {
+  placementsEnabled,
+  taskProjectAccess,
+  visibleMentionUserIds,
+} from '../persistence/task-placements';
 import { planningWriteRequested, taskPlanningAvailable } from '../persistence/task-planning-schema';
 import type { SqlStatement } from '../platform/ports';
 import { publishInvalidation } from '../realtime/api';
@@ -62,34 +66,18 @@ export { sortKey, taskAssignmentNotification, taskKeyForCreation } from './servi
 
 type AppContext = Context<TaskAppEnv>;
 
-function taskAccessContext(identity: TaskIdentity): TaskAccessContext {
-  const email = identity.user.email.trim();
-  return {
-    identity: {
-      principal: {
-        reference: `user:${identity.user.id}`,
-        kind: email.toLowerCase() === tenantProfile.agent.email.toLowerCase() ? 'agent' : 'human',
-        name: email,
-        email,
-      },
-      // D1 access clauses remain authoritative; signed session claims are presentation hints.
-      permissions: [],
-    },
-  };
-}
-
 function taskReadBackend(context: AppContext) {
-  return new D1TaskReadBackend(context.env.DB);
+  return new D1TaskReadBackend(context.env.DB, placementsEnabled(context.env));
 }
 
 async function accessibleTask(
   context: AppContext,
   userId: number,
   taskKey: string,
-  access = taskAccessClause(userId, false),
+  access = taskAccessClause(userId, false, true, placementsEnabled(context.env)),
 ) {
   return context.env.DB.prepare(
-    `SELECT t.id, t.task_key, t.title, t.assignee_user_id, t.created_by_user_id, t.version, ${projectAccess} AS project_access
+    `SELECT t.id, t.task_key, t.title, t.assignee_user_id, t.created_by_user_id, t.version, ${taskProjectAccess(placementsEnabled(context.env))} AS project_access
      FROM tasks t
      JOIN projects p ON p.id = t.project_id
      WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL
@@ -113,7 +101,7 @@ async function taskAccessibleToUser(
   userId: number,
   participants: boolean,
 ) {
-  const clause = taskAccessClause(userId, participants);
+  const clause = taskAccessClause(userId, participants, true, placementsEnabled(context.env));
   const access = await context.env.DB.prepare(
     `SELECT 1 AS allowed
      FROM tasks t JOIN projects p ON p.id = t.project_id
@@ -1041,11 +1029,18 @@ export async function createTask(context: AppContext) {
     );
     return context.json({ error: 'task_creation_failed' }, 500);
   }
+
   if (newlyCreated && assignmentNotification)
     scheduleNotifications(context, [assignmentNotification]);
   if (newlyCreated) {
     await publishInvalidation(context, 'task', taskKey, input.projectKey);
     scheduleTaskWebhooks(context, taskKey, 'task.created');
+  }
+  if (placementsEnabled(context.env)) {
+    const detail = await loadTaskDetail(context, identity, taskKey);
+    return detail
+      ? context.json(detail, newlyCreated ? 201 : 200)
+      : context.json({ error: 'not_found' }, 404);
   }
   return context.json(
     { task: publicTask(createdTask, false, identity.user.id) },
@@ -1074,13 +1069,14 @@ async function updateTaskFields(
        t.assignee_user_id, au.email AS assignee_email, t.source_metadata_json,
        (SELECT task_key FROM tasks WHERE id = t.parent_task_id) AS parent_key,
        (SELECT section_key FROM project_sections WHERE id = t.section_id) AS section_key,
-       p.project_key, p.workspace_id
+       p.project_key, p.workspace_id,p.id AS project_id,p.project_type,p.personal_owner_user_id,
+       ${projectEditAccess} AS home_edit
      FROM tasks t
      JOIN projects p ON p.id = t.project_id
      LEFT JOIN users au ON au.id = t.assignee_user_id
-     WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${projectEditAccess}`,
+     WHERE t.task_key = ? AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${taskProjectAccess(placementsEnabled(context.env), true)}`,
   )
-    .bind(taskKey, identity.user.id)
+    .bind(identity.user.id, taskKey, identity.user.id)
     .first<{
       id: number;
       title: string;
@@ -1105,6 +1101,10 @@ async function updateTaskFields(
       assignee_user_id: number | null;
       assignee_email: string | null;
       source_metadata_json: string | null;
+      home_edit: number;
+      project_id: number;
+      project_type: 'shared' | 'personal';
+      personal_owner_user_id: number | null;
       parent_key: string | null;
       section_key: string | null;
       project_key: string;
@@ -1149,11 +1149,35 @@ async function updateTaskFields(
   }
   const projectKey = patch.projectKey ?? current.project_key;
   const projectChanged = projectKey !== current.project_key;
-  const project = await editableProject(context, identity.user.id, projectKey, hasAgile);
+  const requiresHomeEdit = [
+    'projectKey',
+    'sectionKey',
+    'parentTaskKey',
+    'sprintKey',
+    'epicKey',
+    'issueType',
+    'storyPoints',
+  ].some((field) => field in patch);
+  if (requiresHomeEdit && !current.home_edit) return context.json({ error: 'forbidden' }, 403);
+  const project =
+    projectChanged || !placementsEnabled(context.env)
+      ? await editableProject(context, identity.user.id, projectKey, hasAgile)
+      : {
+          id: current.project_id,
+          workspace_id: current.workspace_id,
+          project_type: current.project_type,
+          personal_owner_user_id: current.personal_owner_user_id,
+          issue_prefix: null,
+        };
   if (!project) return context.json({ error: 'invalid_project' }, 400);
   const parentTaskKey =
     patch.parentTaskKey === undefined ? current.parent_key : patch.parentTaskKey;
-  const sectionKey = patch.sectionKey === undefined ? current.section_key : patch.sectionKey;
+  const sectionKey =
+    patch.sectionKey === undefined
+      ? projectChanged && placementsEnabled(context.env)
+        ? null
+        : current.section_key
+      : patch.sectionKey;
   const relation = await relationships(context, project.id, parentTaskKey, sectionKey, current.id);
   if (relation.error) return context.json({ error: relation.error }, 400);
   if (projectChanged) {
@@ -1405,15 +1429,39 @@ async function updateTaskFields(
     }
   }
   const backlogRankSql = containerChanged ? ', backlog_rank = ?' : '';
+  const previousPlacements =
+    projectChanged && placementsEnabled(context.env)
+      ? (
+          await context.env.DB.prepare(
+            'SELECT p.project_key FROM active_task_placements x JOIN projects p ON p.id=x.project_id WHERE x.task_id=?',
+          )
+            .bind(current.id)
+            .all<{ project_key: string }>()
+        ).results
+      : [];
+  // Each pre-write and the update must agree on both the original revision and live grants.
+  const check = requiresHomeEdit
+    ? projectEditAccess
+    : taskProjectAccess(placementsEnabled(context.env), true);
+  const writeGuard = `id=? AND version=? AND EXISTS(
+    SELECT 1 FROM tasks t JOIN projects p ON p.id=t.project_id
+    WHERE t.id=tasks.id AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${check})
+    ${projectChanged ? `AND EXISTS(SELECT 1 FROM projects p WHERE p.id=? AND p.archived_at IS NULL AND ${projectEditAccess})` : ''}`;
+  const writeArgs = [
+    current.id,
+    expectedVersion,
+    identity.user.id,
+    ...(projectChanged ? [project.id, identity.user.id] : []),
+  ];
   const statements: SqlStatement[] = [
     context.env.DB.prepare(
       `UPDATE tasks SET
         title = ?, description = ?, status = ?, priority = ?, effort = ?,
         recurrence_json = ?, recurrence_count = ?, assignee_user_id = ?, due_date = ?, ${hasPlanning ? 'due_time = ?, due_timezone = ?, duration_minutes = ?, deadline_date = ?,' : ''} ${hasAgile ? 'issue_type = ?, story_points = ?, sprint_id = ?, epic_id = ?,' : ''} sort_key = ?,
         completed_at = CASE WHEN ? = 'done' THEN COALESCE(completed_at, ?) ELSE NULL END,
-        source_metadata_json = ?, workspace_id = ?, project_id = ?, parent_task_id = ?, section_id = ?${moveKeySql}${backlogRankSql},
+        source_metadata_json = ?, workspace_id = ?, project_id = ?, parent_task_id = ?, section_id = ?${projectChanged && placementsEnabled(context.env) ? ', manual_sort_key=NULL' : ''}${moveKeySql}${backlogRankSql},
         version = version + 1, updated_at = ?
-       WHERE id = ? AND version = ?`,
+       WHERE ${writeGuard}`,
     ).bind(
       next.title,
       next.description,
@@ -1439,8 +1487,7 @@ async function updateTaskFields(
       ...(hasAgile && projectChanged && project.issue_prefix ? [project.id] : []),
       ...(containerChanged ? [reassignedBacklogRank] : []),
       timestamp,
-      current.id,
-      expectedVersion,
+      ...writeArgs,
     ),
     context.env.DB.prepare(
       `INSERT INTO task_events (task_id, actor_user_id, action, changes_json)
@@ -1473,29 +1520,29 @@ async function updateTaskFields(
     if (current.issue_key) {
       preStatements.push(
         context.env.DB.prepare(
-          'INSERT OR IGNORE INTO task_key_aliases (alias, task_id) SELECT ?, id FROM tasks WHERE id = ? AND version = ?',
-        ).bind(current.issue_key, current.id, expectedVersion),
+          `INSERT OR IGNORE INTO task_key_aliases (alias, task_id) SELECT ?, id FROM tasks WHERE ${writeGuard}`,
+        ).bind(current.issue_key, ...writeArgs),
       );
     }
     if (project.issue_prefix) {
       preStatements.push(
         context.env.DB.prepare(
-          'UPDATE projects SET issue_counter = issue_counter + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND version = ?)',
-        ).bind(project.id, current.id, expectedVersion),
+          `UPDATE projects SET issue_counter = issue_counter + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM tasks WHERE ${writeGuard})`,
+        ).bind(project.id, ...writeArgs),
       );
     }
   }
   if (labelIds !== undefined) {
     preStatements.push(
       context.env.DB.prepare(
-        `DELETE FROM task_labels WHERE task_id=? AND label_id IN (SELECT id FROM labels WHERE owner_user_id IS NULL OR owner_user_id=?) AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND version=?)`,
-      ).bind(current.id, identity.user.id, current.id, expectedVersion),
+        `DELETE FROM task_labels WHERE task_id=? AND label_id IN (SELECT id FROM labels WHERE owner_user_id IS NULL OR owner_user_id=?) AND EXISTS(SELECT 1 FROM tasks WHERE ${writeGuard})`,
+      ).bind(current.id, identity.user.id, ...writeArgs),
     );
     for (const id of labelIds)
       preStatements.push(
         context.env.DB.prepare(
-          `INSERT OR IGNORE INTO task_labels(task_id,label_id) SELECT id,? FROM tasks WHERE id=? AND version=?`,
-        ).bind(id, current.id, expectedVersion),
+          `INSERT OR IGNORE INTO task_labels(task_id,label_id) SELECT id,? FROM tasks WHERE ${writeGuard}`,
+        ).bind(id, ...writeArgs),
       );
   }
   statements.unshift(...preStatements);
@@ -1514,6 +1561,8 @@ async function updateTaskFields(
     return context.json({ error: 'version_conflict', ...(detail ?? {}) }, 409);
   }
   if (projectChanged) await publishInvalidation(context, 'project', current.project_key);
+  for (const row of previousPlacements)
+    await publishInvalidation(context, 'project', row.project_key);
   await publishInvalidation(context, 'task', taskKey, projectKey);
   scheduleTaskWebhooks(context, taskKey, 'task.updated');
   if (assignmentNotification) scheduleNotifications(context, [assignmentNotification]);
@@ -1526,7 +1575,12 @@ export async function createComment(context: AppContext) {
   const identity = commenter ?? (await requireTasksSession(context));
   if (!identity) return context.json({ error: 'forbidden' }, 403);
   const participants = await participantsAvailable(context.env.DB);
-  const access = taskAccessClause(identity.user.id, participants, Boolean(commenter));
+  const access = taskAccessClause(
+    identity.user.id,
+    participants,
+    Boolean(commenter),
+    placementsEnabled(context.env),
+  );
   const task = await accessibleTask(
     context,
     identity.user.id,
@@ -1683,9 +1737,17 @@ export async function createComment(context: AppContext) {
     await publishInvalidation(context, 'comment', task.task_key);
     scheduleNotifications(context, notifications);
   }
+  const visibleMentions = await visibleMentionUserIds(
+    context.env,
+    task.task_key,
+    identity.user.id,
+    mentions,
+  );
   return createdComment
     ? context.json(
-        { comment: { ...publicComment(createdComment, deletableAuthor), mentions } },
+        {
+          comment: { ...publicComment(createdComment, deletableAuthor), mentions: visibleMentions },
+        },
         201,
       )
     : context.json({ error: 'comment_creation_failed' }, 500);
@@ -1696,24 +1758,24 @@ export async function deleteComment(context: AppContext) {
   if (!identity) return context.json({ error: 'forbidden' }, 403);
   const task = await accessibleTask(context, identity.user.id, context.req.param('taskKey') ?? '');
   if (!task) return context.json({ error: 'not_found' }, 404);
-  const canManage = await context.env.DB.prepare(
-    `SELECT 1 AS allowed FROM effective_user_permissions
-     WHERE user_id = ? AND permission_key = 'tasks.manage'`,
-  )
-    .bind(identity.user.id)
-    .first<{ allowed: number }>();
   const results = await context.env.DB.batch([
     context.env.DB.prepare(
       `UPDATE task_comments
        SET deleted_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
            updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
        WHERE id = ? AND task_id = ? AND deleted_at IS NULL
-         AND (author_user_id = ? OR ? = 1)`,
+         AND (author_user_id = ? OR EXISTS (SELECT 1 FROM effective_user_permissions WHERE user_id=? AND permission_key='tasks.manage'))
+         AND EXISTS(SELECT 1 FROM tasks t JOIN projects p ON p.id=t.project_id
+          WHERE t.id=task_comments.task_id AND t.archived_at IS NULL AND p.archived_at IS NULL
+          AND ${taskProjectAccess(placementsEnabled(context.env))})
+         AND EXISTS(SELECT 1 FROM effective_user_permissions WHERE user_id=? AND permission_key='tasks.comment')`,
     ).bind(
       Number(context.req.param('commentId')),
       task.id,
       identity.user.id,
-      canManage?.allowed ?? 0,
+      identity.user.id,
+      identity.user.id,
+      identity.user.id,
     ),
     context.env.DB.prepare(
       `INSERT INTO task_events (task_id, actor_user_id, action, changes_json)
@@ -1826,14 +1888,25 @@ async function setTaskArchived(
       ? { sprintKey: { before: current.completed_sprint_key ?? null, after: null } }
       : {}),
   };
-  const results = await context.env.DB.batch([
+  // Capture active destinations in the same transaction, before the archive hides them.
+  const boards =
+    archived && placementsEnabled(context.env)
+      ? [
+          context.env.DB.prepare(
+            'SELECT p.project_key FROM active_task_placements x JOIN projects p ON p.id=x.project_id WHERE x.task_id=?',
+          ).bind(current.id),
+        ]
+      : [];
+  const results = await context.env.DB.batch<{ project_key: string }>([
+    ...boards,
     context.env.DB.prepare(
       `UPDATE tasks SET archived_at = ${archived ? "strftime('%Y-%m-%dT%H:%M:%SZ','now')" : 'NULL'},${
         clearCompletedSprint ? ' sprint_id = NULL,' : ''
       }
        version = version + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
-       WHERE id = ? AND version = ?`,
-    ).bind(current.id, current.version),
+       WHERE id = ? AND version = ? AND EXISTS(
+         SELECT 1 FROM projects p WHERE p.id=tasks.project_id AND p.archived_at IS NULL AND ${projectEditAccess})`,
+    ).bind(current.id, current.version, identity.user.id),
     context.env.DB.prepare(
       `INSERT INTO task_events (task_id, actor_user_id, action, changes_json)
        SELECT ?, ?, ?, ? WHERE changes() = 1`,
@@ -1849,7 +1922,11 @@ async function setTaskArchived(
       true,
     ),
   ]);
-  if (!results[0]?.meta.changes) return context.json({ error: 'version_conflict' }, 409);
+  if (!results[boards.length]?.meta.changes)
+    return context.json({ error: 'version_conflict' }, 409);
+  if (boards.length)
+    for (const row of results[0]?.results ?? [])
+      await publishInvalidation(context, 'project', row.project_key);
   await publishInvalidation(context, 'task', taskKey);
   return context.json({ key: taskKey, version: current.version + 1 });
 }

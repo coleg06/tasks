@@ -158,6 +158,7 @@ export type FilterTask = {
   tags?: readonly string[];
   project?: { key: string; name: string };
   projects?: readonly { key: string; name: string }[];
+  placements?: readonly { key: string; name: string }[];
 };
 export function evaluateFilterQuery(
   node: FilterNode,
@@ -222,9 +223,11 @@ export function evaluateFilterQuery(
         ) || (task.tags ?? []).some((t) => t.toLowerCase() === value)
       );
     if (field === 'project')
-      return [...(task.projects ?? []), ...(task.project ? [task.project] : [])].some(
-        (p) => p.key.toLowerCase() === value || p.name.toLowerCase() === value,
-      );
+      return [
+        ...(task.projects ?? []),
+        ...(task.placements ?? []),
+        ...(task.project ? [task.project] : []),
+      ].some((p) => p.key.toLowerCase() === value || p.name.toLowerCase() === value);
     if (field === 'assigned') {
       const email = task.assignee?.email?.toLowerCase();
       return value === 'none'

@@ -20,6 +20,7 @@ import type { Env } from '../env';
 import { logApplicationError } from '../logging';
 import { notificationsConfigured } from '../notifications/email';
 import { taskAlertPublisherConfigured } from '../notifications/portal';
+import { placementsEnabled } from '../persistence/task-placements';
 import type { SqlStatement } from '../platform/ports';
 import { isHostedEmail } from '../runtime/identity-config';
 import { auditStatement, requireTasksSession, type TaskAppEnv } from '../tasks/api';
@@ -93,7 +94,7 @@ export async function getAdminOverview(context: AppContext) {
         ).all<UserOverviewRow>(),
     context.env.DB.prepare(
       `SELECT p.project_key, p.name, p.visibility, w.name AS workspace_name,
-         (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived_at IS NULL) AS task_count,
+         (SELECT COUNT(*) FROM tasks t WHERE (t.project_id = p.id ${placementsEnabled(context.env) ? 'OR EXISTS(SELECT 1 FROM active_task_placements x WHERE x.task_id=t.id AND x.project_id=p.id)' : ''}) AND t.archived_at IS NULL) AS task_count,
          (SELECT COUNT(*) FROM project_members pm WHERE pm.project_id = p.id) AS member_count
        FROM projects p JOIN workspaces w ON w.id = p.workspace_id
        WHERE p.archived_at IS NULL AND p.project_type = 'shared' ORDER BY w.name, p.name`,

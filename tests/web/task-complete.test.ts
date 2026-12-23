@@ -8,6 +8,7 @@ import { TaskDetail } from '../../web/src/tasks/TaskDetail';
 vi.mock('../../web/src/api/customization', () => ({ useLabels: () => ({ data: [] }) }));
 
 const state = vi.hoisted(() => ({
+  placed: false,
   canEdit: true,
   description: '- [ ] Ship **feature**',
   status: 'in_progress',
@@ -30,6 +31,9 @@ vi.mock('../../web/src/api/queries', () => ({
       updatedAt: '2026-01-01T00:00:00Z',
       status: state.status,
       canEdit: state.canEdit,
+      ...(state.placed
+        ? { placements: [{ key: 'EX', name: 'Board', home: false, canEdit: true }] }
+        : {}),
       canComment: true,
       participantOnly: !state.canEdit,
       participants: [{ id: 2, name: 'Requester', email: 'requester@example.test', active: 1 }],
@@ -60,7 +64,13 @@ describe('task header Complete action', () => {
   let root: Root;
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    Object.assign(state, { canEdit: true, status: 'in_progress', pending: false, error: false });
+    Object.assign(state, {
+      placed: false,
+      canEdit: true,
+      status: 'in_progress',
+      pending: false,
+      error: false,
+    });
     state.mutate.mockReset();
     state.onClose.mockReset();
     container = document.createElement('div');
@@ -84,6 +94,11 @@ describe('task header Complete action', () => {
     );
     return document.querySelector<HTMLButtonElement>('.detail-topbar .button-primary');
   }
+  it('allows completion but hides archive for a placement editor', () => {
+    state.placed = true;
+    expect(render()?.textContent).toBe('Complete');
+    expect(document.querySelector('[aria-label="Archive task"]')).toBeNull();
+  });
   it('appears immediately before Close and sets the existing done status', () => {
     const button = render();
     if (!button) throw new Error('Complete button missing');

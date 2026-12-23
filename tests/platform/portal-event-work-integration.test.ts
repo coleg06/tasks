@@ -13,6 +13,7 @@ import { SqliteDatabase } from '../../src/platform/sqlite/driver';
 import { readMigrations, runMigrations } from '../../src/platform/sqlite/migrate';
 import { effectiveMigrationsDirectory } from '../support/migrations';
 import { testOrigins } from '../support/origins';
+import { D1_SLOW_MS, D1_SUITE, D1_TEST_MS } from '../support/time-budgets';
 import { openWorkerdBindings, type WorkerdBindings } from './workerd-harness';
 
 const secret = 'synthetic-event-work-gateway-secret-for-tests-only';
@@ -95,7 +96,7 @@ function signature(raw: string, timestamp: string, route = path) {
 }
 
 for (const backend of ['sqlite', 'd1'] as const)
-  describe(`Portal event work (${backend})`, () => {
+  describe(`Portal event work (${backend})`, D1_SUITE, () => {
     let db: SqlDatabase,
       sqlite: SqliteDatabase | undefined,
       worker: WorkerdBindings | undefined,
@@ -263,7 +264,7 @@ for (const backend of ['sqlite', 'd1'] as const)
         runMigrations(sqlite.raw, readMigrations(effectiveMigrationsDirectory()));
         db = sqlite;
       }
-    }, 120000);
+    }, D1_SLOW_MS);
     beforeEach(async () => {
       vi.spyOn(profileSupport, 'tenantExtensions').mockImplementation(extension);
       await db.prepare('DROP TRIGGER IF EXISTS event_test_failure').run();
@@ -303,12 +304,12 @@ for (const backend of ['sqlite', 'd1'] as const)
         TASKS_GATEWAY_ASSERTION_SECRET: secret,
         TASKS_PUBLIC_ORIGIN: origin,
       } as Env;
-    });
+    }, D1_TEST_MS);
     afterEach(() => vi.restoreAllMocks());
     afterAll(async () => {
       sqlite?.close();
       await worker?.dispose();
-    });
+    }, D1_TEST_MS);
 
     it('matches canonical sorted-key JSON, including Unicode and arrays', () => {
       const value = { z: ['é', { b: 2, a: true }], a: null };
@@ -342,177 +343,193 @@ for (const backend of ['sqlite', 'd1'] as const)
       expect(await count('tasks')).toBe(0);
     });
 
-    it('grants per-task participant access and reserves authorized promotion alerts once without emailing in dev', async () => {
-      await routeMinistry();
-      const email = vi.spyOn(mail, 'sendUserNotification');
-      const body = payload(1, null, false, 'promotion', ' Café ');
-      const first = await send(body);
-      expect(first.status).toBe(201);
-      const result = (await first.json()) as {
-        task: { key: string };
-        notification_receipt: string;
-      };
-      const rows = await db
-        .prepare(
-          'SELECT o.id,u.email,o.push_requested FROM notification_outbox o JOIN users u ON u.id=o.user_id ORDER BY o.id',
-        )
-        .all();
-      expect(rows.results).toEqual([
-        { id: expect.any(Number), email: config.teams.promotion.assigneeEmail, push_requested: 0 },
-        { id: expect.any(Number), email: 'coordinator@example.org', push_requested: 1 },
-        { id: expect.any(Number), email: 'restricted@example.org', push_requested: 1 },
-      ]);
-      const participants = await db
-        .prepare(
-          'SELECT u.email FROM active_task_participants tp JOIN tasks t ON t.id=tp.task_id JOIN users u ON u.id=tp.user_id WHERE t.task_key=? ORDER BY u.email',
-        )
-        .bind(result.task.key)
-        .all<{ email: string }>();
-      expect(participants.results.map((r) => r.email)).toEqual([
-        'coordinator@example.org',
-        'emailonly@example.org',
-        'optout@example.org',
-        'restricted@example.org',
-      ]);
-      // Non-member ministry recipient stays out of private project membership.
-      expect(
-        await db
-          .prepare(
-            "SELECT 1 FROM project_members pm JOIN users u ON u.id=pm.user_id WHERE u.email='restricted@example.org'",
-          )
-          .first(),
-      ).toBeNull();
-      expect(result.notification_receipt).toBe(`notification_outbox:${rows.results[0]?.id}`);
-      expect(await (await send(body)).json()).toEqual(result);
-      expect((await send(payload(1, null, false, 'av', 'Café'))).status).toBe(201);
-      // Participant access is per-task only: restricted cannot access the sibling private AV task.
-      const restricted = await db
-        .prepare("SELECT id FROM users WHERE email='restricted@example.org'")
-        .first<{ id: number }>();
-      expect(
-        await mail.canReceiveNotification(
-          env,
-          restricted?.id ?? 0,
-          'task',
-          result.task.key,
-          'assignment',
-          true,
-        ),
-      ).toBe(true);
-      expect(
-        await mail.canReceiveNotification(
-          env,
-          restricted?.id ?? 0,
-          'task',
-          `EVT-${id}-av`,
-          'comment',
-        ),
-      ).toBe(false);
-      // Manual participant removal is preserved across subsequent approved revisions.
-      await db
-        .prepare(
-          'DELETE FROM task_participants WHERE user_id=? AND task_id=(SELECT id FROM tasks WHERE task_key=?)',
-        )
-        .bind(restricted?.id ?? 0, result.task.key)
-        .run();
-      await db
-        .prepare(
-          "INSERT INTO task_events (task_id,actor_user_id,action,changes_json) SELECT id,(SELECT id FROM users WHERE email=?),'participant_removed',json_object('userId',?) FROM tasks WHERE task_key=?",
-        )
-        .bind(config.actorEmail, restricted?.id ?? 0, result.task.key)
-        .run();
-      expect((await send(payload(2, result.task.key, false, 'promotion', 'Café'))).status).toBe(
-        200,
-      );
-      const participantsAfterRemoval = await db
-        .prepare(
-          'SELECT u.email FROM active_task_participants tp JOIN tasks t ON t.id=tp.task_id JOIN users u ON u.id=tp.user_id WHERE t.task_key=? ORDER BY u.email',
-        )
-        .bind(result.task.key)
-        .all<{ email: string }>();
-      expect(participantsAfterRemoval.results.map((r) => r.email)).toEqual([
-        'coordinator@example.org',
-        'emailonly@example.org',
-        'optout@example.org',
-      ]);
-      expect((await send(payload(3, result.task.key, true, 'promotion', 'Café'))).status).toBe(200);
-      expect((await send(payload(4, result.task.key, false, 'promotion', 'Other'))).status).toBe(
-        200,
-      );
-      expect(await count('notification_outbox')).toBe(8);
-      expect(email).not.toHaveBeenCalled();
-      expect(await count('notification_deliveries')).toBe(0);
-    }, 30_000);
-
-    it('only schedules eligible emails after commit and leaves preference and quota enforcement to the mail service', async () => {
-      await routeMinistry();
-      const body = payload(1, null, false, 'promotion', 'Café');
-      // Simulate future email enablement without changing the receiver or sending mail.
-      const deliver = mail.sendUserNotification;
-      vi.spyOn(mail, 'notificationsConfigured').mockReturnValue(true);
-      const email = vi.spyOn(mail, 'sendUserNotification').mockResolvedValue({ status: 'skipped' });
-      await db
-        .prepare(
-          "CREATE TRIGGER event_test_failure BEFORE INSERT ON portal_event_work_receipts BEGIN SELECT RAISE(ABORT,'synthetic_failure'); END",
-        )
-        .run();
-      try {
-        expect((await send(body)).status).toBe(503);
-        expect(await count('notification_outbox')).toBe(0);
-        expect(await count('task_participants')).toBe(0);
-        expect(email).not.toHaveBeenCalled();
-      } finally {
-        await db.prepare('DROP TRIGGER event_test_failure').run();
-      }
-      await Promise.all([send(body), send(body)]);
-      const allowed = await db
-        .prepare(
-          "SELECT id FROM users WHERE email IN ('coordinator@example.org','restricted@example.org','optout@example.org','emailonly@example.org')",
-        )
-        .all<{ id: number }>();
-      const calls = email.mock.calls.map(([, n]) => n);
-      expect(calls.map((n) => n.userId).sort()).toEqual(allowed.results.map((r) => r.id).sort());
-      for (const n of calls)
-        expect(n).toMatchObject({
-          entityType: 'task',
-          entityKey: `EVT-${id}-promotion`,
-          kind: 'assignment',
-          allowMinistryParticipant: true,
-          dedupeKey: `portal-event-ministry:${body.idempotency_key}:${n.userId}`,
-        });
-      if (tenantProfile.capabilities.emailNotifications) {
-        const gateway = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}));
-        const mailEnv: Env = {
-          ...env,
-          ENVIRONMENT: 'production',
-          EMAIL_API_ENDPOINT: tenantProfile.integrations.emailGateway.productionOrigin,
-          EMAIL_API_CLIENT_ID: tenantProfile.integrations.emailGateway.clientId,
-          EMAIL_FROM: tenantProfile.integrations.emailGateway.fromEmail,
-          EMAIL_API_SECRET: secret,
+    it(
+      'grants per-task participant access and reserves authorized promotion alerts once without emailing in dev',
+      async () => {
+        await routeMinistry();
+        const email = vi.spyOn(mail, 'sendUserNotification');
+        const body = payload(1, null, false, 'promotion', ' Café ');
+        const first = await send(body);
+        expect(first.status).toBe(201);
+        const result = (await first.json()) as {
+          task: { key: string };
+          notification_receipt: string;
         };
-        await db
+        const rows = await db
           .prepare(
-            "INSERT INTO email_delivery_preferences (user_id,hard_limit) SELECT id,0 FROM users WHERE email='coordinator@example.org'",
+            'SELECT o.id,u.email,o.push_requested FROM notification_outbox o JOIN users u ON u.id=o.user_id ORDER BY o.id',
           )
-          .run();
-        await db
-          .prepare(
-            "UPDATE user_notification_preferences SET assignment_email=0 WHERE user_id=(SELECT id FROM users WHERE email='optout@example.org')",
-          )
-          .run();
-        const statuses = await Promise.all(calls.map((n) => deliver(mailEnv, n)));
-        expect(statuses.map((entry) => entry.status).sort()).toEqual([
-          'accepted',
-          'accepted',
-          'skipped',
-          'suppressed',
+          .all();
+        expect(rows.results).toEqual([
+          {
+            id: expect.any(Number),
+            email: config.teams.promotion.assigneeEmail,
+            push_requested: 0,
+          },
+          { id: expect.any(Number), email: 'coordinator@example.org', push_requested: 1 },
+          { id: expect.any(Number), email: 'restricted@example.org', push_requested: 1 },
         ]);
-        expect(gateway).toHaveBeenCalledTimes(2);
-        const sentBodies = gateway.mock.calls.map(([, init]) => String(init?.body ?? ''));
-        expect(sentBodies.some((b) => b.includes('emailonly@example.org'))).toBe(true);
-        expect(sentBodies.some((b) => b.includes('restricted@example.org'))).toBe(true);
-      }
-    }, 30_000);
+        const participants = await db
+          .prepare(
+            'SELECT u.email FROM active_task_participants tp JOIN tasks t ON t.id=tp.task_id JOIN users u ON u.id=tp.user_id WHERE t.task_key=? ORDER BY u.email',
+          )
+          .bind(result.task.key)
+          .all<{ email: string }>();
+        expect(participants.results.map((r) => r.email)).toEqual([
+          'coordinator@example.org',
+          'emailonly@example.org',
+          'optout@example.org',
+          'restricted@example.org',
+        ]);
+        // Non-member ministry recipient stays out of private project membership.
+        expect(
+          await db
+            .prepare(
+              "SELECT 1 FROM project_members pm JOIN users u ON u.id=pm.user_id WHERE u.email='restricted@example.org'",
+            )
+            .first(),
+        ).toBeNull();
+        expect(result.notification_receipt).toBe(`notification_outbox:${rows.results[0]?.id}`);
+        expect(await (await send(body)).json()).toEqual(result);
+        expect((await send(payload(1, null, false, 'av', 'Café'))).status).toBe(201);
+        // Participant access is per-task only: restricted cannot access the sibling private AV task.
+        const restricted = await db
+          .prepare("SELECT id FROM users WHERE email='restricted@example.org'")
+          .first<{ id: number }>();
+        expect(
+          await mail.canReceiveNotification(
+            env,
+            restricted?.id ?? 0,
+            'task',
+            result.task.key,
+            'assignment',
+            true,
+          ),
+        ).toBe(true);
+        expect(
+          await mail.canReceiveNotification(
+            env,
+            restricted?.id ?? 0,
+            'task',
+            `EVT-${id}-av`,
+            'comment',
+          ),
+        ).toBe(false);
+        // Manual participant removal is preserved across subsequent approved revisions.
+        await db
+          .prepare(
+            'DELETE FROM task_participants WHERE user_id=? AND task_id=(SELECT id FROM tasks WHERE task_key=?)',
+          )
+          .bind(restricted?.id ?? 0, result.task.key)
+          .run();
+        await db
+          .prepare(
+            "INSERT INTO task_events (task_id,actor_user_id,action,changes_json) SELECT id,(SELECT id FROM users WHERE email=?),'participant_removed',json_object('userId',?) FROM tasks WHERE task_key=?",
+          )
+          .bind(config.actorEmail, restricted?.id ?? 0, result.task.key)
+          .run();
+        expect((await send(payload(2, result.task.key, false, 'promotion', 'Café'))).status).toBe(
+          200,
+        );
+        const participantsAfterRemoval = await db
+          .prepare(
+            'SELECT u.email FROM active_task_participants tp JOIN tasks t ON t.id=tp.task_id JOIN users u ON u.id=tp.user_id WHERE t.task_key=? ORDER BY u.email',
+          )
+          .bind(result.task.key)
+          .all<{ email: string }>();
+        expect(participantsAfterRemoval.results.map((r) => r.email)).toEqual([
+          'coordinator@example.org',
+          'emailonly@example.org',
+          'optout@example.org',
+        ]);
+        expect((await send(payload(3, result.task.key, true, 'promotion', 'Café'))).status).toBe(
+          200,
+        );
+        expect((await send(payload(4, result.task.key, false, 'promotion', 'Other'))).status).toBe(
+          200,
+        );
+        expect(await count('notification_outbox')).toBe(8);
+        expect(email).not.toHaveBeenCalled();
+        expect(await count('notification_deliveries')).toBe(0);
+      },
+      D1_TEST_MS,
+    );
+
+    it(
+      'only schedules eligible emails after commit and leaves preference and quota enforcement to the mail service',
+      async () => {
+        await routeMinistry();
+        const body = payload(1, null, false, 'promotion', 'Café');
+        // Simulate future email enablement without changing the receiver or sending mail.
+        const deliver = mail.sendUserNotification;
+        vi.spyOn(mail, 'notificationsConfigured').mockReturnValue(true);
+        const email = vi
+          .spyOn(mail, 'sendUserNotification')
+          .mockResolvedValue({ status: 'skipped' });
+        await db
+          .prepare(
+            "CREATE TRIGGER event_test_failure BEFORE INSERT ON portal_event_work_receipts BEGIN SELECT RAISE(ABORT,'synthetic_failure'); END",
+          )
+          .run();
+        try {
+          expect((await send(body)).status).toBe(503);
+          expect(await count('notification_outbox')).toBe(0);
+          expect(await count('task_participants')).toBe(0);
+          expect(email).not.toHaveBeenCalled();
+        } finally {
+          await db.prepare('DROP TRIGGER event_test_failure').run();
+        }
+        await Promise.all([send(body), send(body)]);
+        const allowed = await db
+          .prepare(
+            "SELECT id FROM users WHERE email IN ('coordinator@example.org','restricted@example.org','optout@example.org','emailonly@example.org')",
+          )
+          .all<{ id: number }>();
+        const calls = email.mock.calls.map(([, n]) => n);
+        expect(calls.map((n) => n.userId).sort()).toEqual(allowed.results.map((r) => r.id).sort());
+        for (const n of calls)
+          expect(n).toMatchObject({
+            entityType: 'task',
+            entityKey: `EVT-${id}-promotion`,
+            kind: 'assignment',
+            allowMinistryParticipant: true,
+            dedupeKey: `portal-event-ministry:${body.idempotency_key}:${n.userId}`,
+          });
+        if (tenantProfile.capabilities.emailNotifications) {
+          const gateway = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}));
+          const mailEnv: Env = {
+            ...env,
+            ENVIRONMENT: 'production',
+            EMAIL_API_ENDPOINT: tenantProfile.integrations.emailGateway.productionOrigin,
+            EMAIL_API_CLIENT_ID: tenantProfile.integrations.emailGateway.clientId,
+            EMAIL_FROM: tenantProfile.integrations.emailGateway.fromEmail,
+            EMAIL_API_SECRET: secret,
+          };
+          await db
+            .prepare(
+              "INSERT INTO email_delivery_preferences (user_id,hard_limit) SELECT id,0 FROM users WHERE email='coordinator@example.org'",
+            )
+            .run();
+          await db
+            .prepare(
+              "UPDATE user_notification_preferences SET assignment_email=0 WHERE user_id=(SELECT id FROM users WHERE email='optout@example.org')",
+            )
+            .run();
+          const statuses = await Promise.all(calls.map((n) => deliver(mailEnv, n)));
+          expect(statuses.map((entry) => entry.status).sort()).toEqual([
+            'accepted',
+            'accepted',
+            'skipped',
+            'suppressed',
+          ]);
+          expect(gateway).toHaveBeenCalledTimes(2);
+          const sentBodies = gateway.mock.calls.map(([, init]) => String(init?.body ?? ''));
+          expect(sentBodies.some((b) => b.includes('emailonly@example.org'))).toBe(true);
+          expect(sentBodies.some((b) => b.includes('restricted@example.org'))).toBe(true);
+        }
+      },
+      D1_TEST_MS,
+    );
 
     it.runIf(
       tenantProfile.capabilities.portalAlerts && original.integrations?.portalAlerts?.endpoint,
@@ -543,7 +560,7 @@ for (const backend of ['sqlite', 'd1'] as const)
           { status: 'dead_letter' },
         ]);
       },
-      30_000,
+      D1_TEST_MS,
     );
 
     it('returns the exact saved status/body on replay after the task, routing and origin change', async () => {

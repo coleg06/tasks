@@ -31,3 +31,30 @@ it('clears offline data and rejects a framed 401 while embed config never resolv
     expect.objectContaining({ signal: expect.any(AbortSignal) }),
   );
 });
+it('keeps placement-dependent summaries and reminders out of offline storage', async () => {
+  const { request } = await import('../../web/src/api/client');
+  const { readCached, clearOfflineData } = await import('../../web/src/offline/queue');
+  let enabled = false;
+  vi.stubGlobal('fetch', async (path: string) =>
+    Response.json(
+      path === '/api/bootstrap'
+        ? { user: { email: 'reader' }, features: { placements: enabled } }
+        : { entries: [1] },
+    ),
+  );
+  const paths = [
+    '/api/account/productivity',
+    '/api/my-work/summary',
+    '/api/account/reminders/due',
+    '/api/tasks/item/reminders',
+  ];
+  for (const active of [false, true]) {
+    enabled = active;
+    await request('/api/bootstrap');
+    for (const path of paths) {
+      await request(path);
+      expect(await readCached(path)).toEqual(active ? undefined : { entries: [1] });
+    }
+  }
+  await clearOfflineData();
+});

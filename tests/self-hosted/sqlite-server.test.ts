@@ -10,6 +10,7 @@ import { signSession } from '../../src/auth/session';
 import type { Env } from '../../src/env';
 import { type RunningSelfHostedServer, startSelfHostedServer } from '../../src/self-hosted/server';
 import { effectiveMigrationsDirectory } from '../support/migrations';
+import { APP_TEST_MS } from '../support/time-budgets';
 
 const GATEWAY = 'g'.repeat(40);
 const MCP_TOKEN = 't'.repeat(40);
@@ -31,6 +32,7 @@ const legacy = tenantProfile.tasks.apiMode === 'legacy';
 // The legacy surface (tasks, admin, session login, MCP) only exists for a legacy tenant profile.
 describe.skipIf(!legacy)(
   'self-hosted server with sqlite + filesystem object store (real server, real files)',
+  { timeout: APP_TEST_MS },
   () => {
     const directory = mkdtempSync(join(tmpdir(), 'tasks-e2e-'));
     const dataDirectory = join(directory, 'data');
@@ -103,12 +105,12 @@ describe.skipIf(!legacy)(
       ).results.map((row) => row.key);
       const token = await signSession(env, { id: Number(user?.id), email: admin }, permissions);
       cookie = `${tenantProfile.security.cookiePrefix}_session=${token}; ${tenantProfile.security.cookiePrefix}_csrf=${csrf}`;
-    });
+    }, APP_TEST_MS);
 
     afterAll(async () => {
       await running?.close();
       rmSync(directory, { recursive: true, force: true });
-    });
+    }, APP_TEST_MS);
 
     it('migrated an empty database, created the data files, and is ready', async () => {
       expect(readdirSync(dataDirectory).sort()).toEqual(

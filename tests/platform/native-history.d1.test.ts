@@ -13,6 +13,7 @@ import {
   REVISED_NATIVE_SQL,
 } from '../../src/platform/sqlite/native-history';
 import { effectiveMigrationsDirectory } from '../support/migrations';
+import { D1_SLOW_MS } from '../support/time-budgets';
 import { openWorkerdBindings, type WorkerdBindings } from './workerd-harness';
 
 const idsName = '0024_native_session_ids.sql';
@@ -117,7 +118,7 @@ describe.skipIf(tenantProfile.tasks.apiMode !== 'legacy')(
           rmSync(directory, { recursive: true, force: true });
         }
       },
-      120_000,
+      D1_SLOW_MS,
     );
   },
 );

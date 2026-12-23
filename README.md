@@ -173,7 +173,7 @@ The settings you will touch first. Everything else, with defaults, is in
 | `TASKS_PUBLIC_ORIGIN` | Browser-facing origin. Set it behind a TLS-terminating proxy so redirect URIs and the CSRF origin check match. |
 | `TASKS_HOSTED_DOMAIN` | Only addresses in this domain can sign in; anyone in it is created at first sign-in. No default. |
 | `TASKS_INITIAL_ADMIN_EMAIL` | Created at first sign-in with every permission. No default. |
-| `FEATURE_MODULES` | Subset of `tasks,projects,events,workflows`; default all. Can only turn modules off. |
+| `FEATURE_MODULES` | Defaults to `tasks,projects,events,workflows`. Include `placements` with `tasks,projects` after migration 0036 to share tasks across projects. |
 | `TASKS_SITE_HOST`, `TASKS_SITE_PORT` | Listen address; default `0.0.0.0:8080`. |
 | `TASKS_SCHEDULER` | `enabled` (default) or `disabled`; runs deadline notifications and log retention in-process. |
 
@@ -229,7 +229,7 @@ this source with them. The profile controls:
 | --- | --- |
 | `identity.hostedDomain`, `identity.initialAdminEmail` | Compile a sign-in domain and first administrator into the build. A compiled domain cannot be loosened at runtime. |
 | `origins`, `links.portal` | Browser origins (CSRF, links in email) and the portal link. |
-| `capabilities.*` | Optional modules (portal, mobile API, support intake, alerts, email, events, analytics). `FEATURE_MODULES` can only disable what is compiled in. |
+| `capabilities.*` | Optional modules (portal, mobile API, support intake, alerts, email, events, analytics). Runtime modules require support from the selected backend. |
 | `integrations.*` | Endpoints, header prefixes and hosts for email, mobile, portal and event-assist integrations. Enabling a capability without its settings makes the readiness check fail. |
 | `events` | Event vocabulary: presets, destinations, rooms, equipment, default time zone, and labels. |
 

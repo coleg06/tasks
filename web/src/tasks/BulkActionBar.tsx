@@ -70,6 +70,9 @@ export function BulkActionBar({
     },
   });
   if (!tasks.length) return null;
+  const canEditHomes = tasks.every(
+    (task) => !task.placements || task.placements.some((p) => p.home && p.canEdit),
+  );
   return (
     <section className="bulk-action-bar" aria-label="Bulk task actions">
       <strong>{tasks.length} selected</strong>
@@ -111,7 +114,19 @@ export function BulkActionBar({
         <select
           aria-label="Move selected tasks to project"
           value=""
-          onChange={(event) => mutation.mutate({ kind: 'project', projectKey: event.target.value })}
+          disabled={!canEditHomes}
+          onChange={(event) => {
+            if (
+              tasks.some((task) =>
+                task.placements?.some((p) => p.home && p.key !== event.target.value),
+              ) &&
+              !window.confirm(
+                'Changing home removes other projects and task participants. Move selected tasks?',
+              )
+            )
+              return;
+            mutation.mutate({ kind: 'project', projectKey: event.target.value });
+          }}
         >
           <option value="" disabled>
             Move project
@@ -127,6 +142,7 @@ export function BulkActionBar({
             <select
               aria-label="Set issue type for selected tasks"
               value=""
+              disabled={!canEditHomes}
               onChange={(event) => {
                 if (event.target.value)
                   mutation.mutate({
@@ -148,6 +164,7 @@ export function BulkActionBar({
               <select
                 aria-label="Move selected tasks to sprint"
                 value=""
+                disabled={!canEditHomes}
                 onChange={(event) => {
                   const value = event.target.value;
                   if (value)
@@ -174,6 +191,7 @@ export function BulkActionBar({
               <select
                 aria-label="Assign selected tasks to epic"
                 value=""
+                disabled={!canEditHomes}
                 onChange={(event) => {
                   const value = event.target.value;
                   if (value)
@@ -196,7 +214,11 @@ export function BulkActionBar({
             ) : null}
           </>
         ) : null}
-        <button type="button" onClick={() => mutation.mutate({ kind: 'archive' })}>
+        <button
+          type="button"
+          disabled={!canEditHomes}
+          onClick={() => mutation.mutate({ kind: 'archive' })}
+        >
           Archive
         </button>
       </fieldset>

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.19.0
+
+- Add the optional `placements` module for shared tasks on multiple projects within one workspace. Each project has its own section and manual order. Members share the task, comments, files and completion state.
+- Manage visible projects in task details, the HTTP API and the `task_placement` MCP tool. Apply migration 0036 before opting in.
+
 ## 1.18.0
 
 - Grant configured ministry recipients per-task participant access on staged Portal promotion work upserts (preserving manual removals across revisions) and route deduplicated promotion alerts and email notifications without requiring private project membership.

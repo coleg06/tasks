@@ -15,6 +15,22 @@ and who owns identity.
 | Self-hosted container, Postgres | - | - | - | - | **Not supported** (see below) |
 | S3-compatible object store | - | - | - | - | **Not implemented** (the `ObjectStore` port exists) |
 
+## Optional project placements
+
+Apply migration 0036 before enabling placements on the built-in D1 or SQLite backend. It adds
+an empty table, an index, validation and cleanup triggers, and a view. Existing tasks keep
+their home columns and need no backfill. Append `,placements` to the configured module list
+on the application, scheduler and connector. With the default modules the full setting is
+`FEATURE_MODULES=tasks,projects,events,workflows,placements`. Restart with a consistent setting.
+Check bootstrap for `placements: true` and verify a shared task in two project lists.
+
+Remove `placements` to suspend additional access and keep the rows. Remove it before reverting
+to an older application because older module parsers reject unknown names. The previous D1
+application uses the home columns and ignores the new table. Cleanup triggers still run on
+home moves, project workspace or type changes, and section archive or deletion. For SQLite, keep the current binary with placements disabled
+or restore a pre-upgrade backup before starting a binary that rejects the newer migration ledger.
+Restoring a backup loses subsequent writes. The combined offline rollback targets 1.10.0.
+
 ## Architecture seams
 
 `src/platform/ports.ts` defines the narrow interfaces the application depends on:

@@ -2,7 +2,8 @@ import type { Hono } from 'hono';
 import { generateCalendar } from '../../shared/ical';
 import type { TaskAppEnv } from '../app-env';
 import { requireTasksSession } from '../identity/context';
-import { D1_PROJECT_ACCESS } from '../persistence/d1-task-backend';
+import { placementsEnabled, taskProjectAccess } from '../persistence/task-placements';
+
 import { publicOrigin } from '../runtime/identity-config';
 export async function hashSecret(value: string) {
   return Array.from(
@@ -21,7 +22,7 @@ export function registerCalendarRoutes(app: Hono<TaskAppEnv>) {
       .first<{ id: number; user_id: number; scope: string; include_completed: number }>();
     if (!feed) return c.notFound();
     const { results } = await c.env.DB.prepare(
-      `SELECT t.task_key AS key,t.title,t.due_date AS dueDate,t.status,t.priority FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.archived_at IS NULL AND p.archived_at IS NULL AND ${D1_PROJECT_ACCESS} AND (? = 'all_accessible' OR t.assignee_user_id=?) AND (?=1 OR t.status!='done')`,
+      `SELECT t.task_key AS key,t.title,t.due_date AS dueDate,t.status,t.priority FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.archived_at IS NULL AND p.archived_at IS NULL AND ${taskProjectAccess(placementsEnabled(c.env))} AND (? = 'all_accessible' OR t.assignee_user_id=?) AND (?=1 OR t.status!='done')`,
     )
       .bind(feed.user_id, feed.scope, feed.user_id, feed.include_completed)
       .all<{

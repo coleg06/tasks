@@ -1,5 +1,6 @@
 import type { Env } from '../env';
 import { participantsAvailable } from '../persistence/task-participants';
+import { D1_PROJECT_ACCESS, placementsEnabled } from '../persistence/task-placements';
 import { type DigestFrequency, mapEmailBatch } from './delivery';
 import {
   eventUrl,
@@ -27,6 +28,7 @@ export async function prepareDigestDetails(
   items: DigestReference[],
 ) {
   const references = items.slice(0, 25);
+  const seenTasks = new Set<string>();
   // One atomic database snapshot covers current preferences, active state, access, and titles.
   // Revocation cannot race between an access query and a later content query.
   const statements = [
@@ -63,9 +65,10 @@ export async function prepareDigestDetails(
     );
     statements.push(
       item.entity_type === 'task'
-        ? env.DB.prepare(`SELECT t.title, p.name AS context, t.task_key AS target FROM tasks t
+        ? env.DB.prepare(`SELECT t.title, ${placementsEnabled(env) ? `CASE WHEN ${D1_PROJECT_ACCESS} THEN p.name ELSE 'Shared task' END` : 'p.name'} AS context, t.task_key AS target FROM tasks t
           JOIN projects p ON p.id = t.project_id WHERE t.task_key = ?
           AND (? <> 'deadline' OR (t.status <> 'done' AND t.assignee_user_id = ?))`).bind(
+            ...(placementsEnabled(env) ? [userId] : []),
             item.entity_key,
             item.kind,
             userId,
@@ -99,6 +102,11 @@ export async function prepareDigestDetails(
       | { title: string; context: string; target: string }
       | undefined;
     if (!row) continue;
+    if (placementsEnabled(env) && item.entity_type === 'task') {
+      const key = `${item.kind}:${item.entity_key}`;
+      if (seenTasks.has(key)) continue;
+      seenTasks.add(key);
+    }
     kind ??= item.kind;
     details.push({
       label: item.kind,

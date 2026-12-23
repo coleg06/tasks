@@ -192,6 +192,14 @@ export type TaskAttachment = {
   createdAt?: string;
 };
 export type TaskSummary = {
+  placements?: Array<{
+    key: string;
+    name: string;
+    home: boolean;
+    canEdit: boolean;
+    section: { key: string; name: string } | null;
+    manualSortKey: string | null;
+  }>;
   tags?: readonly string[];
   dependencies?: readonly TaskDependency[];
   parent?: { key: string; reference: string; title: string } | null;

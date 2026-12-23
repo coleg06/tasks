@@ -1,7 +1,8 @@
 import type { Context, Hono } from 'hono';
 import type { TaskAppEnv } from '../app-env';
 import { requireTasksSession } from '../identity/context';
-import { D1_PROJECT_ACCESS } from '../persistence/d1-task-backend';
+import { placementsEnabled, taskProjectAccess } from '../persistence/task-placements';
+
 import { hashSecret } from './ical';
 
 /** Accept public IPv4 only; IPv6 literals and DNS answers fail closed, including mapped IPv4. */
@@ -241,7 +242,7 @@ export async function deliverTaskWebhooks(c: Context<TaskAppEnv>, taskKey: strin
   for (const hook of hooks.results) {
     // Recheck live membership immediately before delivery; do not send actor-visible details.
     const task = await c.env.DB.prepare(
-      `SELECT t.task_key,t.title,t.status,t.due_date,t.version FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.task_key=? AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${D1_PROJECT_ACCESS}`,
+      `SELECT t.task_key,t.title,t.status,t.due_date,t.version FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.task_key=? AND t.archived_at IS NULL AND p.archived_at IS NULL AND ${taskProjectAccess(placementsEnabled(c.env))}`,
     )
       .bind(
         taskKey,

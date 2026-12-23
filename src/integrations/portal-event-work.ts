@@ -271,7 +271,7 @@ const ministryParticipantCandidates = `FROM tasks t
 
 // The receiver creates a private task, not an events row. Require both kinds of access.
 // Use one bound JSON array so routing cannot exceed the database parameter limit.
-const ministryRecipients = (participants: boolean) => `FROM tasks t
+const ministryRecipients = (env: Env, participants: boolean) => `FROM tasks t
   JOIN projects p ON p.id=t.project_id
   JOIN workspace_members wm ON wm.workspace_id=p.workspace_id
   JOIN users u ON u.id=wm.user_id
@@ -281,7 +281,7 @@ const ministryRecipients = (participants: boolean) => `FROM tasks t
     AND (t.assignee_user_id IS NULL OR u.id <> t.assignee_user_id) AND u.id <> ?
     AND LOWER(u.email) IN (SELECT value FROM json_each(?))
     AND ${ministryAlertAccess}
-    AND ${taskAlertAccess(participants ? participantAccess('u.id') : '')}`;
+    AND ${taskAlertAccess(env, participants ? participantAccess('u.id') : '')}`;
 
 async function sendMinistryEmails(
   env: Env,
@@ -292,7 +292,7 @@ async function sendMinistryEmails(
   title: string,
 ) {
   const hasParticipants = await participantsAvailable(env.DB);
-  const recipients = await env.DB.prepare(`SELECT u.id ${ministryRecipients(hasParticipants)}`)
+  const recipients = await env.DB.prepare(`SELECT u.id ${ministryRecipients(env, hasParticipants)}`)
     .bind(key, actor, emails)
     .all<{ id: number }>();
   await Promise.all(
@@ -482,7 +482,7 @@ export async function ingestPortalEventWorkIntent(c: AppContext) {
             db
               .prepare(`INSERT INTO notification_outbox (dedupe_key,user_id,actor_user_id,kind,entity_type,entity_key,task_version,in_app_requested,push_requested)
           SELECT ?,u.id,?,'assignment','task',t.task_key,t.version,np.assignment_in_app,np.assignment_push
-          ${ministryRecipients(hasParticipants)}
+          ${ministryRecipients(c.env, hasParticipants)}
           AND u.portal_db_id IS NOT NULL AND (np.assignment_in_app=1 OR np.assignment_push=1)`)
               .bind(
                 ministryDedupe,

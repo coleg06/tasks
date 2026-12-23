@@ -4,9 +4,12 @@ import { app } from '../../src/app';
 import { pkceChallenge } from '../../src/auth/google';
 import type { Env } from '../../src/env';
 import { sha256Hex } from '../../src/mobile/assertion';
+import { D1_SLOW_MS, D1_SUITE, D1_TEST_MS } from '../support/time-budgets';
 import { openWorkerdBindings, type WorkerdBindings } from './workerd-harness';
 
-describe.skipIf(tenantProfile.tasks.apiMode !== 'legacy')('native exchange on real D1', () => {
+const legacy = tenantProfile.tasks.apiMode === 'legacy';
+
+describe.skipIf(!legacy)('native exchange on real D1', D1_SUITE, () => {
   let bindings: WorkerdBindings;
   let env: Env;
   let userId: number;
@@ -39,8 +42,8 @@ describe.skipIf(tenantProfile.tasks.apiMode !== 'legacy')('native exchange on re
         Math.floor(Date.now() / 1000) + 60,
       )
       .run();
-  }, 60_000);
-  afterAll(async () => bindings?.dispose());
+  }, D1_SLOW_MS);
+  afterAll(async () => bindings?.dispose(), D1_TEST_MS);
   it('atomically consumes a code once under concurrent exchanges; disable revokes both token classes', async () => {
     const redeem = () =>
       app.request(

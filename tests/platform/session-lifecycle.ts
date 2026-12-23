@@ -19,6 +19,7 @@ import {
 import type { Env } from '../../src/env';
 import { SessionIdentityProvider } from '../../src/identity/session';
 import type { SqlDatabase } from '../../src/platform/ports';
+import { D1_SLOW_MS, D1_SUITE, D1_TEST_MS } from '../support/time-budgets';
 
 const ORIGIN = 'https://tasks.example.test';
 const START = Math.floor(new Date('2026-10-01T12:00:00Z').getTime() / 1000);
@@ -34,7 +35,7 @@ export type SessionBackend = {
 };
 
 export function describeSessionLifecycle(label: string, open: () => Promise<SessionBackend>) {
-  describe(`browser session lifecycle on ${label}`, () => {
+  describe(`browser session lifecycle on ${label}`, D1_SUITE, () => {
     let backend: SessionBackend;
     let env: Env;
     const time = (seconds: number) => vi.setSystemTime(seconds * 1000);
@@ -85,7 +86,7 @@ export function describeSessionLifecycle(label: string, open: () => Promise<Sess
           .bind(person.id, person.email)
           .run();
       }
-    }, 120_000);
+    }, D1_SLOW_MS);
     beforeEach(async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       time(START);
@@ -108,12 +109,12 @@ export function describeSessionLifecycle(label: string, open: () => Promise<Sess
             .run();
         }
       }
-    });
+    }, D1_TEST_MS);
     afterEach(() => {
       vi.useRealTimers();
       vi.restoreAllMocks();
     });
-    afterAll(async () => backend?.dispose());
+    afterAll(async () => backend?.dispose(), D1_TEST_MS);
 
     it('issues a seven-day JWT with the original authentication time and a fixed 30-day cap', async () => {
       const session = await claims(await signed());

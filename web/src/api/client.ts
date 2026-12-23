@@ -10,6 +10,7 @@ import type {
 import { tenantProfile } from '../../../shared/tenant-profile';
 import {
   cacheRead,
+  clearCachedReads,
   clearOfflineData,
   type QueuedMutation,
   readCached,
@@ -183,6 +184,10 @@ const messages: Record<string, string> = {
 
 const csrfCookie = `${tenantProfile.security.cookiePrefix}_csrf`;
 
+let placementReads = false;
+const grantDependent =
+  /^\/api\/(?:tasks|task-service|account\/(?:productivity|reminders)|my-work\/summary)(?:[/?]|$)/;
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   const method = (init?.method ?? 'GET').toUpperCase();
@@ -206,7 +211,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     path.startsWith('/api/') &&
     !path.startsWith('/api/admin') &&
     !path.split('?')[0]?.endsWith('/participant-candidates');
-  if (safeRead && !navigator.onLine) {
+  if (safeRead && !(placementReads && grantDependent.test(path)) && !navigator.onLine) {
     const cached = await readCached<T>(path);
     if (cached !== undefined) return cached;
   }
@@ -263,8 +268,22 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const user = payload.user as { email?: string } | null;
     if (user?.email && !payload.impersonation) setOfflineAccount(user.email);
     else await clearOfflineData();
+    placementReads = (payload.features as Bootstrap['features'] | undefined)?.placements === true;
+    // Offline storage can be unavailable. That must not stop the app from loading.
+    if (placementReads) await clearCachedReads().catch(() => {});
   }
-  if (safeRead && response.ok && !(payload.task as TaskDetail | undefined)?.participantOnly)
+  // Placement grants can disappear without a session change. Keep their projections out of offline storage.
+  const detail = payload.task as TaskDetail | undefined;
+  const placed =
+    detail?.placements ||
+    (Array.isArray(payload.tasks) && payload.tasks.some((task) => task?.placements));
+  if (
+    safeRead &&
+    response.ok &&
+    !detail?.participantOnly &&
+    !placed &&
+    !(placementReads && grantDependent.test(path))
+  )
     await cacheRead(path, payload).catch(() => {});
   return payload as T;
 }
@@ -718,6 +737,20 @@ export const api = {
       `/api/projects/${encodeURIComponent(project)}/sections${key ? `/${encodeURIComponent(key)}` : ''}`,
       { method: key ? 'PATCH' : 'POST', body: JSON.stringify(input) },
     ),
+  changePlacement: (
+    task: { key: string; version: number },
+    input: {
+      action: 'add' | 'move' | 'remove';
+      projectKey: string;
+      sectionKey?: string | null;
+      beforeTaskKey?: string;
+    },
+  ) =>
+    request<{ version: number }>(`/api/tasks/${encodeURIComponent(task.key)}/placements`, {
+      method: 'POST',
+      headers: { 'If-Match': `"${task.version}"`, 'Idempotency-Key': crypto.randomUUID() },
+      body: JSON.stringify(input),
+    }),
   reorderTask: (
     key: string,
     input: {

@@ -91,7 +91,10 @@ export function ProjectTaskSections({
     });
     setOptimistic(next);
     try {
-      await api.reorderTask(key, { sectionKey, ...(beforeTaskKey ? { beforeTaskKey } : {}) });
+      const position = { sectionKey, ...(beforeTaskKey ? { beforeTaskKey } : {}) };
+      if (moving.placements)
+        await api.changePlacement(moving, { action: 'move', projectKey: project, ...position });
+      else await api.reorderTask(key, position);
     } catch {
       setError('Could not reorder the task. Please retry.');
     } finally {

@@ -71,12 +71,13 @@ sets; the CSRF cookie and `Origin` rules are the same.)
 | `GET /api/tasks?view=&q=&project=&sort=&hideAgent=1` | List tasks. `view` is `open` (default; in progress or blocked), `mine`, `backlog`, `completed`, `all` (every status), `inbox` (your private Personal project), `today` (unfinished due today or overdue) or `upcoming` (unfinished due today through six days ahead). Calendar views use your saved IANA timezone (UTC by default). `q` is a case-insensitive substring match on title and description (at most 120 characters). Up to 500 results; a view that holds more returns the first 500 by the sort order, the same for every view. |
 | `POST /api/tasks` | Create. An optional `mutationKey` (UUID) makes the create idempotent. Returns 201 with the task. |
 | `GET /api/tasks/:taskKey` | The task plus `comments`, `activity` (its history), `canEdit` and `canComment` |
+| `POST /api/tasks/:taskKey/placements` | Add, move or remove a project placement when enabled. Requires a version and idempotency key. |
 | `GET /api/tasks/:taskKey/participant-candidates` | Shared-project editors can look up active workspace members with `tasks.view`. Returns IDs, names and emails for at most 50 users. Optional `q` filters by a literal substring of name or email (at least two characters after trimming, otherwise 400). |
-| `PUT /api/tasks/:taskKey/participants/:userId` | Task editors can add an eligible participant. Returns 204. |
-| `DELETE /api/tasks/:taskKey/participants/:userId` | Task editors can remove a participant. Returns 204. |
+| `PUT /api/tasks/:taskKey/participants/:userId` | Home project editors can add an eligible participant. Returns 204. |
+| `DELETE /api/tasks/:taskKey/participants/:userId` | Home project editors can remove a participant. Returns 204. |
 | `PATCH /api/tasks/:taskKey` | Update any subset of the fields above. Send `If-Match: "<version>"` to fail with 409 `version_conflict` (and the current task) when someone else changed it first. Without the header the update applies to the version just read and still cannot overwrite a concurrent write. |
-| `DELETE /api/tasks/:taskKey` | Soft-archive using the existing `archived_at` field; no permanent deletion. Requires project edit access. Returns `{key, version}`. |
-| `POST /api/tasks/:taskKey/restore` | Restore an archived task with project edit access. Returns `{key, version}`. |
+| `DELETE /api/tasks/:taskKey` | Soft-archive using the existing `archived_at` field; no permanent deletion. Requires home project edit access. Returns `{key, version}`. |
+| `POST /api/tasks/:taskKey/restore` | Restore an archived task with home project edit access. Returns `{key, version}`. |
 | `POST /api/tasks/bulk` | Apply one action to 1–100 task keys. Each task commits independently; returns `{updated: string[], failed: {key, error}[]}`. |
 | `POST /api/tasks/:taskKey/comments` | `{"body": "..."}`, up to 5,000 characters. `@mentions` of people with access notify them. |
 | `DELETE /api/tasks/:taskKey/comments/:commentId` | Author, or a task manager. 204. |
@@ -85,6 +86,58 @@ sets; the CSRF cookie and `Origin` rules are the same.)
 | `GET /api/projects/:projectKey/assignees` | Who a task in the project can be assigned to |
 | `/api/admin/...` | User administration and "view as" (task managers) |
 | `/api/events/...`, `/api/event-*` | The events module, when enabled |
+
+### Tasks in several projects
+
+Migration 0036 adds optional placements for shared projects in the same workspace. Enable
+`placements` with `tasks,projects` in `FEATURE_MODULES`. The default is off. The bootstrap feature
+`placements: true` signals support. Turning it off ignores stored placements and their grants.
+
+Lists and details include a `placements` array when enabled. Each visible entry has `key`, `name`,
+`home`, `canEdit`, `section` (key and name or null) and `manualSortKey`. A project filter selects
+that project's section and rank. Otherwise a task appears once, with its home if visible or a
+visible placement. Hidden project names, keys, sections, issue aliases and ranks are omitted.
+The task key is stable. Numbering, defaults, hierarchy and agile planning belong to the home.
+
+Send a POST to `/api/tasks/:taskKey/placements` or `/api/agent/v1/tasks/:taskKey/placements`.
+Supply `If-Match` with the quoted positive task version and `Idempotency-Key` with 8–128
+letters, digits or characters from `._:-`. The body has `action` and `projectKey`.
+
+- `add` requires edit rights on both home and destination. Each project can occur only once.
+- `move` requires edit rights on that project. It changes only its section and manual order.
+  Both `add` and `move` accept `sectionKey` (null clears it, omission keeps the current section)
+  and optional `beforeTaskKey` or `afterTaskKey` in that section. Omit neighbors to append.
+- `remove` takes no section or neighbors. A destination editor can revoke that placement.
+  The home cannot be removed. Change the home with the existing task patch instead.
+
+Success returns the new shared `version`, `manualSortKey` and the supplied `sectionKey`.
+Each change writes activity and audit records. Missing versions return 428, stale versions
+or changed requests under the same key return 409, and invalid sections or neighbors return 400.
+Retry an identical request with its original key for seven days. Replayed agent task snapshots
+reflect current permissions. The section reorder endpoint also accepts `projectKey`. Omitting it
+orders the task on its home board, including neighbors placed there from other projects. In MCP use `task_get`, `project_sections_list` and
+`task_placement` with `task`, `version`, `idempotencyKey` and the same body fields.
+
+Project roles apply through each active placement. Status, assignee, dates, comments and files
+are shared. Only home editors can archive or restore, manage participants, move home, change parentage or edit
+home planning fields. Each subtask needs its own grant and is listed on the parent only when
+independently accessible. Placing a task never creates a participant. Removal ends the grant
+immediately, including for subscribers and queued delivery. Other project rights and explicit
+participant grants retain their normal scope. Comment receipts show only mentioned users
+who share a visible project on that task with the author or are visible participants. Delivery
+checks each recipient’s access separately. A placement replay also requires current access.
+On a destination board the portable top-level filter includes placed subtasks. Looking up a
+specific parent requires independent access to both tasks.
+
+Changing a project’s workspace or type permanently removes its incoming and outgoing placements.
+Archiving either project suspends its placements until restore. Deleting a destination row
+cascades to its placements. Projects and tasks use soft archive through the API. Archiving a
+task suspends all placements until a home editor restores it. Archiving a section leaves its
+cards unsectioned, even if the section later returns. Moving home clears all placements, even
+while the module is off. Recurrence advances the same task with its placements intact. Bulk
+actions check each distinct task once and report failures individually.
+
+### Task participants
 
 After migration 0035, shared-project task details include `participants`. Active workspace members
 with `tasks.view` who are added to a task can open it by direct link, read its comments and activity,

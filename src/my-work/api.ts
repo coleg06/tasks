@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
 import { userHasPermission } from '../auth/permissions';
+import { visibleProjectId } from '../persistence/task-placements';
 import { requireTasksSession, type TaskAppEnv } from '../tasks/api';
 
 type AppContext = Context<TaskAppEnv>;
@@ -19,7 +20,7 @@ export async function getMyWorkSummary(context: AppContext) {
       ? context.env.DB.prepare(
           `SELECT t.task_key AS item_key, t.title, t.status, t.due_date AS due_at,
        p.name AS context_name, 'task' AS kind
-       FROM tasks t JOIN projects p ON p.id = t.project_id
+       FROM tasks t JOIN projects p ON p.id = ${visibleProjectId(context.env, 't.assignee_user_id')}
        JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
        LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
        WHERE t.assignee_user_id = ? AND t.archived_at IS NULL AND p.archived_at IS NULL

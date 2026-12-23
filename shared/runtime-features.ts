@@ -1,17 +1,26 @@
 import { type TenantProfile, tenantProfile } from './tenant-profile';
 
-export const runtimeFeatureModules = ['tasks', 'projects', 'events', 'workflows'] as const;
+export const runtimeFeatureModules = [
+  'tasks',
+  'projects',
+  'events',
+  'workflows',
+  'placements',
+] as const;
 export type RuntimeFeatureModule = (typeof runtimeFeatureModules)[number];
 
 export type RuntimeFeatures = {
   tasks: true;
   projects: boolean;
+  placements?: true;
   events: boolean;
   eventPlanning: boolean;
   workflowAnalytics: boolean;
 };
 
-export const defaultFeatureModules = runtimeFeatureModules.join(',');
+export const defaultFeatureModules = runtimeFeatureModules
+  .filter((name) => name !== 'placements')
+  .join(',');
 
 /**
  * Resolves the deployment overlay without allowing it to exceed the capabilities
@@ -37,6 +46,7 @@ export function resolveRuntimeFeatures(
   const events = profile.capabilities.events && modules.has('events');
   return {
     tasks: true,
+    ...(modules.has('projects') && modules.has('placements') ? { placements: true } : {}),
     projects: modules.has('projects'),
     events,
     eventPlanning: events && profile.capabilities.eventPlanning,
