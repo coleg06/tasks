@@ -409,7 +409,15 @@ export function describeAppScenario(label: string, open: () => Promise<AppBacken
             ?.slice(6)
         : body;
       expect(JSON.parse(payload ?? '{}')).toMatchObject({
-        result: { structuredContent: { tasks: expected.slice(0, 3), count: 3 } },
+        result: {
+          structuredContent: {
+            tasks: expected.slice(0, 3),
+            count: 3,
+            totalCount: 5,
+            hasMore: true,
+            nextOffset: 3,
+          },
+        },
       });
       expect(agentReads).toBe(1);
       expect(batchSizes).toEqual([3]);

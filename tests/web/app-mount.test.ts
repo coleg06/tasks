@@ -233,10 +233,20 @@ describe('application mount', () => {
     await act(async () => {
       await router.navigate({
         to: '/',
-        search: { view: 'open', project: 'IT' },
+        search: { view: 'open', project: 'IT', q: 'lamp', priority: 'high' },
       });
     });
     await settle(() => container.textContent?.includes('Project settings') ?? false);
+    const needsMe = [...container.querySelectorAll<HTMLAnchorElement>('.tasks-nav a')].find(
+      (link) => link.textContent === 'Needs Me',
+    );
+    expect(Object.fromEntries(new URL(needsMe?.href ?? '').searchParams)).toMatchObject({
+      view: 'mine',
+      needsMe: 'yes',
+      project: 'IT',
+      q: 'lamp',
+      priority: 'high',
+    });
     await act(async () => {
       [...container.querySelectorAll<HTMLButtonElement>('button')]
         .find((button) => button.textContent?.includes('Project settings'))

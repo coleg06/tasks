@@ -21,6 +21,7 @@ export type TasksSearch = {
   sort?: TaskSort | undefined;
   layout?: 'board' | 'planning' | 'sprint' | undefined;
   group?: TaskGrouping | undefined;
+  needsMe?: 'yes' | undefined;
   hideAgent?: '1' | undefined;
 };
 
@@ -84,13 +85,19 @@ export function validateSearch(search: Record<string, unknown>): TasksSearch {
     ...(sprint ? { sprint } : {}),
     ...(epic ? { epic } : {}),
     ...(sort ? { sort } : {}),
+    ...(view === 'mine' && search.needsMe === 'yes' ? { needsMe: 'yes' as const } : {}),
     ...(hideAgent ? { hideAgent } : {}),
   };
 }
 
 /** Ordinary view changes retain project scope; Inbox owns its personal scope. */
 export function taskViewNavigation(view: TaskView): Partial<TasksSearch> {
-  return { view, task: undefined, ...(view === 'inbox' ? { project: undefined } : {}) };
+  return {
+    view,
+    task: undefined,
+    needsMe: undefined,
+    ...(view === 'inbox' ? { project: undefined } : {}),
+  };
 }
 
 export function taskProjectNavigation(

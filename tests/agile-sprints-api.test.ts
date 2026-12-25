@@ -2122,3 +2122,23 @@ it('revokes files, reminders, webhooks, alerts and personal summaries on removal
   expect((await browser(file, { method: 'DELETE' })).status).toBe(404);
   expect((await browser(`${path}/reminders`)).ok).toBe(false);
 });
+
+it.runIf(tenantProfile.capabilities.portal)(
+  'excludes parked and completed tasks from My Work items and counts',
+  async () => {
+    const { browser, rawDb, key } = await placementFixture();
+    const summary = async () => (await browser('/api/my-work/summary')).json();
+    rawDb.prepare("UPDATE tasks SET due_date = '2001-01-01' WHERE task_key=?").run(key);
+    expect(await summary()).toMatchObject({
+      counts: { open: 1, overdue: 1, dueSoon: 0 },
+      items: [{ item_key: key }],
+    });
+    for (const status of ['backlog', 'done']) {
+      rawDb.prepare('UPDATE tasks SET status=? WHERE task_key=?').run(status, key);
+      expect(await summary()).toMatchObject({
+        counts: { open: 0, overdue: 0, dueSoon: 0 },
+        items: [],
+      });
+    }
+  },
+);

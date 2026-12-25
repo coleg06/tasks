@@ -1,6 +1,7 @@
 import { addLocalDays, localDate } from '../../shared/local-date';
-/** Only the embedded MCP caller can opt an internal request into the three-view union. */
-export const mcpTaskViewUnionRequests = new WeakSet<Request>();
+/** Internal pagination never changes the public API's fixed list limit. */
+export const mcpTaskListOffsets = new WeakMap<Request, number>();
+export const mcpViewPageSize = 500;
 
 export const mcpTaskViews = ['open', 'backlog', 'completed'] as const;
 

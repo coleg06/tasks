@@ -24,7 +24,7 @@ export async function getMyWorkSummary(context: AppContext) {
        JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
        LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
        WHERE t.assignee_user_id = ? AND t.archived_at IS NULL AND p.archived_at IS NULL
-         AND t.status <> 'done'
+         AND t.status NOT IN ('done', 'backlog', 'cancelled')
          AND (
            (p.project_type = 'personal' AND p.personal_owner_user_id = ?)
            OR (? = 1 AND p.project_type = 'shared' AND (

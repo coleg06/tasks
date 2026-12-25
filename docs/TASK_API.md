@@ -290,6 +290,13 @@ can be retried after refresh. The list cap is shown when reached. Upcoming group
 calendar dates starting today. Active means in progress or blocked in legacy mode; new work is in Backlog. Portable mode
 uses All Open Tasks for all unfinished statuses. Ordinary view navigation retains the project filter.
 
+**Needs Me** opens My Tasks with `view=mine&needsMe=yes` in the web UI. It shows tasks assigned
+to your email except `backlog`, `done`, `cancelled` and tasks marked `agent-context`, `parking-lot`
+or `waiting-hold`. Turn it off in My Tasks to search the full view. The legacy request uses
+`GET /api/tasks?view=mine&needsMe=1` to exclude parked work before the 500-task cap. Portable
+mode follows the task service's cursor pages and checks tags. My Work summary counts and items
+also exclude backlog, done and cancelled tasks where that endpoint is enabled.
+
 Account preferences accept an optional `timezone` IANA identifier alongside `taskCreationMode`.
 Omitting timezone preserves its saved value. Date-only due dates remain floating calendar dates,
 so changing timezone changes the meaning of Today without converting stored due dates.
@@ -325,10 +332,12 @@ Unknown, inaccessible or cross-workspace labels are rejected. Deletion removes a
 `GET/POST /api/saved-filters` and `PATCH/DELETE /api/saved-filters/:filterKey` are user-scoped.
 Fields are `name`, `query`, optional `color`, `isFavorite`, and `sortOrder`. Queries support `&`, `|`,
 `!`, parentheses, `p1`–`p4`, `today`, `tomorrow`, `overdue`, `no date`, `next 7 days`, `@label`,
-`#project`, `status:value`, `assigned:me`, `assigned:none`, and `assigned:email`. Quote names containing
-operators. AND binds before OR. Invalid syntax returns a character offset; queries are bounded to
-2048 characters and nesting depth 32. Web matching and previews use the loaded task set
-(up to 500 tasks), and date predicates default to UTC calendar dates.
+`#project`, `status:value`, `assigned:me` (caller), `assigned:none` (no email), `assigned:agent`
+(configured agent email), `assigned:human` (any other nonempty email), and `assigned:email`
+(exact email). Email matching ignores case. Quote names containing operators. AND binds before OR.
+Invalid syntax returns a character offset. Queries are bounded to 2048 characters and nesting depth 32.
+Web matching and previews use the loaded task set (up to 500 tasks on the legacy route). Date
+predicates default to UTC calendar dates.
 
 Shared project create/patch accepts `color`, `icon`, and nullable `parentProjectKey`. Parents must
 be accessible, unarchived shared projects in the same workspace; cycles are rejected. Favorite state
@@ -341,6 +350,41 @@ The MCP agent API provides the same resources under `/api/agent/v1/`, enforcing 
 scope and normal task permissions. MCP exposes label and saved-filter CRUD, `project_list`,
 `project_update`, and `task_list.filterQuery`. Saved filters and favorites belong to the authenticated
 principal; shared agent credentials share that principal's saved filters and favorites.
+
+### MCP list, search and summary
+
+All three tools are read-only. `task_list` and `task_search` accept a nonnegative integer `offset`
+(default 0) and `limit` (1–100, default 50). They return `tasks`, page `count`, unique matching
+`totalCount` before slicing, `hasMore` and `nextOffset`. Keep the other parameters fixed and pass
+`nextOffset` as `offset` until it is null. Concurrent edits can move tasks between pages.
+
+- `task_search` requires `query` and optionally takes `project`. It searches open, backlog and
+  completed tasks, deduplicating by task key.
+- `task_list` accepts `view` (`open` by default, `mine`, `backlog`, `completed` or `all`), `project`,
+  `sprint`, `epic`, `issueType`, `assignee`, `status`, `excludeStatuses`, `labels`, `excludeLabels`,
+  `savedFilter` and `filterQuery`. Sort with `default` (existing order), `updated_desc`,
+  `updated_asc`, `priority` (highest first) or `due_date` (earliest first, undated last).
+- `task_summary` accepts the list filters without `sort`, `offset` or `limit`. It returns only `total`
+  and count maps `byStatus`, `byPriority`, `byAssignee`, `byProject` and `byLabel`. Each map keeps
+  up to 50 groups in descending count order with ties by key. Missing priority counts as `none`.
+  Assignees use lowercase email, then name, then `unassigned`. Projects use the displayed key.
+  Each distinct lowercase label slug (or name if no slug) or tag counts once per task.
+
+Filters combine with AND. `labels` requires every entry and `excludeLabels` rejects any match,
+using case-insensitive slugs, names or tags (up to 50 entries per array). `excludeStatuses`
+rejects any listed workflow status. `savedFilter` resolves a caller-visible key first, then
+an exact name, through `GET /api/agent/v1/saved-filters`. Unavailable, missing, ambiguous or
+invalid saved filters return a tool error. Any inline `filterQuery` also has to match.
+
+For example, a caller can request counts for their active assignments with `task_summary`:
+
+```json
+{
+  "view": "mine",
+  "excludeStatuses": ["backlog", "done", "cancelled"],
+  "excludeLabels": ["agent-context", "parking-lot", "waiting-hold"]
+}
+```
 
 When enabled, the mobile API exposes the same archive, restore and bulk handlers below
 `/api/mobile/v1/tasks`, with mobile authentication, idempotency and version preconditions.

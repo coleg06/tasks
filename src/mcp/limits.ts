@@ -1,4 +1,4 @@
-// The six task tools need fewer than 40 members/elements, including taskTypes.
+// List and summary allow 50 included labels, 50 excluded labels and up to eight statuses.
 // Bound validation work separately from bytes; both limits are required by
 // https://github.com/modelcontextprotocol/typescript-sdk/security/advisories/GHSA-46jr-4wx8-v453.
 export const MCP_MAX_TOOL_INPUT_ELEMENTS = 256;

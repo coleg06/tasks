@@ -201,6 +201,7 @@ export type TaskSummary = {
     manualSortKey: string | null;
   }>;
   tags?: readonly string[];
+  labelSlugs?: readonly string[];
   dependencies?: readonly TaskDependency[];
   parent?: { key: string; reference: string; title: string } | null;
   section?: { key: string; name: string } | null;
@@ -215,7 +216,7 @@ export type TaskSummary = {
   sprints?: SprintSummary[];
   epic?: EpicSummary | null;
   epicProgress?: EpicProgress;
-  labels?: Array<{ id: number; name: string; color: string | null }>;
+  labels?: Array<{ id: number; name: string; slug?: string; color: string | null }>;
   key: string;
   /** Human reference such as "T-142". `key` is a storage identifier. */
   reference: string;

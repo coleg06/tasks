@@ -294,6 +294,7 @@ function taskQuery(filters: {
   q?: string | undefined;
   sort?: string | undefined;
   hideAgent?: boolean | undefined;
+  needsMe?: boolean | undefined;
   sprint?: string | undefined;
   epic?: string | undefined;
   issueType?: string | undefined;
@@ -303,6 +304,7 @@ function taskQuery(filters: {
   if (filters.q?.trim()) parameters.set('q', filters.q.trim());
   if (filters.sort) parameters.set('sort', filters.sort);
   if (filters.hideAgent) parameters.set('hideAgent', '1');
+  if (filters.needsMe) parameters.set('needsMe', '1');
   if (filters.sprint) parameters.set('sprint', filters.sprint);
   if (filters.epic) parameters.set('epic', filters.epic);
   if (filters.issueType) parameters.set('issueType', filters.issueType);
@@ -360,6 +362,7 @@ function portableTaskSummary(task: PortableTaskRecord): TaskSummary {
   return {
     key: task.reference.native,
     reference: task.reference.display,
+    ...(task.labelSlugs === undefined ? {} : { labelSlugs: task.labelSlugs }),
     ...(task.tags === undefined
       ? {}
       : {
@@ -539,6 +542,7 @@ async function portableTasks(filters: {
   view: TaskView;
   q?: string | undefined;
   hideAgent?: boolean | undefined;
+  needsMe?: boolean | undefined;
 }): Promise<TaskSummary[]> {
   if (filters.project && !portableProjectReferences.has(filters.project)) await portableProjects();
   const parameters = new URLSearchParams({ limit: '200' });
@@ -554,6 +558,7 @@ async function portableTasks(filters: {
   if (filters.view === 'mine') parameters.set('assignee', 'me');
   if (filters.hideAgent) parameters.set('excludeAssigneeKind', 'agent');
   const completed = new Set(['done', 'cancelled']);
+  if (filters.view === 'mine' && filters.needsMe) completed.add('backlog');
   // The all view asks for every status, so it sends no status filter at all.
   const statuses =
     filters.view === 'all'
@@ -886,6 +891,7 @@ export const api = {
     q?: string | undefined;
     sort?: string | undefined;
     hideAgent?: boolean | undefined;
+    needsMe?: boolean | undefined;
     sprint?: string | undefined;
     epic?: string | undefined;
     issueType?: string | undefined;

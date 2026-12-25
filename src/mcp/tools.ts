@@ -8,13 +8,19 @@ import {
   STORY_POINTS_MAX,
   STORY_POINTS_MIN,
 } from '../../shared/agile';
-import { evaluateFilterQuery, parseFilterQuery } from '../../shared/filter-query';
+import {
+  evaluateFilterQuery,
+  FilterQueryError,
+  matchesLabel,
+  parseFilterQuery,
+} from '../../shared/filter-query';
 import { PROJECT_COLORS, PROJECT_ICONS } from '../../shared/project-customization';
 import { recurrenceSchema } from '../../shared/recurrence';
+import { TASK_PRIORITIES, TASK_WORKFLOW_STATES } from '../../shared/task-domain';
 import { taskPlanningShape } from '../../shared/task-planning';
 import type { TaskAccessContext, TaskReadBackend } from '../core/contracts';
 import { bulkTaskSchema } from '../shared/task-bulk-schema';
-import { mcpTaskViews } from '../tasks/views';
+import { mcpTaskViews, mcpViewPageSize } from '../tasks/views';
 
 /** Deployment-owned display and default-assignee values; no active tenant is imported. */
 export type TasksMcpProfile = {
@@ -32,12 +38,15 @@ export type TasksMcpIdentity = {
 };
 
 export type TasksMcpApiCaller = ((path: string, init?: RequestInit) => Promise<Response>) & {
+  listTaskPage?(path: string, offset: number): Promise<Response>;
   listAcrossTaskViews?(path: string): Promise<Response>;
 };
 
 export type TasksMcpToolDependencies = {
   readonly client: TasksMcpIdentity;
   readonly profile: TasksMcpProfile;
+  /** Personal credentials override the default assignee, but not the configured agent. */
+  readonly agentEmail?: string;
   readonly backend: TaskReadBackend;
   readonly access: TaskAccessContext;
   /** Canonical, authorization-aware API; owns audit, mutation verification and durable replay. */
@@ -55,13 +64,15 @@ type TaskSummary = {
   title: string;
   description: string;
   status: string;
-  priority: string | null;
+  priority: (typeof TASK_PRIORITIES)[number] | null;
   effort: string | null;
   dueDate: string | null;
   assignee: { name: string; email: string | null } | null;
   project: { key: string; name: string };
   version: number;
-  labels?: { name: string }[];
+  updatedAt: string;
+  labels?: { name: string; slug?: string }[];
+  tags?: string[];
 };
 
 type TaskListResponse = { tasks: TaskSummary[] };
@@ -132,8 +143,9 @@ function taskListPath(
   return `/api/agent/v1/tasks?${query}`;
 }
 
-async function listAcrossTaskViews(
+async function listTaskViews(
   callApi: TasksMcpApiCaller,
+  view: string,
   project?: string,
   search?: string,
   filters?: {
@@ -142,11 +154,24 @@ async function listAcrossTaskViews(
     issueType?: string | undefined;
   },
 ) {
+  const path = taskListPath(view, project, search, filters);
+  if (callApi.listTaskPage) {
+    // Preserve per-view order when one view spans multiple internal pages.
+    const views: TaskSummary[][] = [];
+    for (let offset = 0; ; offset += mcpViewPageSize) {
+      const response = await callApi.listTaskPage(path, offset);
+      if (!response.ok) throw new Error(`Task list failed (${response.status}).`);
+      const { batches } = (await response.json()) as { batches: TaskSummary[][] };
+      batches.forEach((batch, index) => {
+        views[index] ??= [];
+        views[index].push(...batch);
+      });
+      if (batches.every((batch) => batch.length < mcpViewPageSize)) return views.flat();
+    }
+  }
+  if (view !== 'all') return (await apiValue<TaskListResponse>(callApi, path)).tasks;
   if (callApi.listAcrossTaskViews) {
-    const batch = await apiValue<TaskListResponse>(
-      callApi.listAcrossTaskViews,
-      taskListPath('all', project, search, filters),
-    );
+    const batch = await apiValue<TaskListResponse>(callApi.listAcrossTaskViews, path);
     return batch.tasks;
   }
   // Standalone compositions can still target a service with only single-view reads.
@@ -185,6 +210,185 @@ function assigneeEmail(value: string | null | undefined, tenantProfile: TasksMcp
   return value.toLowerCase();
 }
 
+const labelList = z.array(z.string().trim().min(1).max(120)).max(50);
+const taskFilters = z.object({
+  view: z.enum(['open', 'mine', 'backlog', 'completed', 'all']).default('open'),
+  project: z.string().trim().min(1).max(40).optional(),
+  sprint: z.string().trim().min(1).max(80).optional(),
+  epic: z.string().trim().min(1).max(80).optional(),
+  issueType: z.enum(ISSUE_TYPES).optional(),
+  assignee: z.string().trim().max(320).optional(),
+  status: z.enum(TASK_WORKFLOW_STATES).optional(),
+  excludeStatuses: z
+    .array(z.enum(TASK_WORKFLOW_STATES))
+    .max(TASK_WORKFLOW_STATES.length)
+    .optional(),
+  labels: labelList.optional().describe('Match all label slugs, names or tags.'),
+  excludeLabels: labelList
+    .optional()
+    .describe('Exclude tasks matching any of these labels or tags.'),
+  savedFilter: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .optional()
+    .describe('Saved filter key or exact name.'),
+  filterQuery: z.string().max(2048).optional(),
+});
+const pageFields = {
+  offset: z.number().int().nonnegative().default(0),
+  limit: z.number().int().min(1).max(100).default(50),
+};
+const listInput = taskFilters.extend({
+  ...pageFields,
+  sort: z
+    .enum(['default', 'updated_desc', 'updated_asc', 'priority', 'due_date'])
+    .default('default'),
+});
+
+function taskPage(matches: TaskSummary[], offset: number, limit: number) {
+  const tasks = matches.slice(offset, offset + limit);
+  const end = offset + tasks.length;
+  const hasMore = end < matches.length;
+  return toolResult({
+    tasks,
+    count: tasks.length,
+    totalCount: matches.length,
+    hasMore,
+    nextOffset: hasMore ? end : null,
+  });
+}
+
+function sortTasks(tasks: TaskSummary[], sort: z.infer<typeof listInput>['sort']) {
+  if (sort === 'default') return tasks;
+  const priorityRank = (task: TaskSummary) => {
+    const rank = task.priority === null ? -1 : TASK_PRIORITIES.indexOf(task.priority);
+    return rank < 0 ? TASK_PRIORITIES.length : rank;
+  };
+  return tasks.sort((a, b) => {
+    if (sort === 'priority') return priorityRank(a) - priorityRank(b);
+    if (sort === 'due_date')
+      return a.dueDate && b.dueDate
+        ? a.dueDate.localeCompare(b.dueDate)
+        : Number(!a.dueDate) - Number(!b.dueDate);
+    return (
+      (sort === 'updated_desc' ? -1 : 1) *
+      ((Date.parse(a.updatedAt) || 0) - (Date.parse(b.updatedAt) || 0))
+    );
+  });
+}
+
+const savedFiltersResponse = z.object({
+  filters: z.array(z.object({ key: z.string(), name: z.string(), query: z.string() })),
+});
+
+async function savedQuery(callApi: TasksMcpApiCaller, key: string) {
+  const response = await callApi('/api/agent/v1/saved-filters').catch(() => null);
+  const parsed = response?.ok
+    ? savedFiltersResponse.safeParse(await response.json().catch(() => null))
+    : null;
+  if (!parsed?.success) {
+    return toolError(response && !response.ok ? response.status : 503, {
+      error: 'saved_filters_unavailable',
+      message: 'Cannot read saved filters for this credential.',
+    });
+  }
+  const filters = parsed.data.filters;
+  const byKey = filters.find((filter) => filter.key === key);
+  if (byKey) return byKey.query;
+  const named = filters.filter((filter) => filter.name === key);
+  if (named.length > 1)
+    return toolError(400, {
+      error: 'ambiguous_saved_filter',
+      message: 'Use the saved filter key instead of the duplicate name.',
+    });
+  return (
+    named[0]?.query ??
+    toolError(404, {
+      error: 'saved_filter_not_found',
+      message: 'No accessible filter has that key or exact name.',
+    })
+  );
+}
+
+async function matchingTasks(
+  input: z.infer<typeof taskFilters>,
+  dependencies: TasksMcpToolDependencies,
+) {
+  const { callApi, profile, access } = dependencies;
+  const {
+    view,
+    project,
+    status,
+    assignee,
+    filterQuery,
+    savedFilter,
+    excludeStatuses,
+    labels,
+    excludeLabels,
+  } = input;
+  const queries: ReturnType<typeof parseFilterQuery>[] = [];
+  try {
+    if (filterQuery) queries.push(parseFilterQuery(filterQuery));
+    if (savedFilter) {
+      const query = await savedQuery(callApi, savedFilter);
+      if (typeof query !== 'string') return query;
+      queries.push(parseFilterQuery(query));
+    }
+  } catch (error) {
+    if (error instanceof FilterQueryError)
+      return toolError(400, { error: 'invalid_filter_query', message: error.message });
+    throw error;
+  }
+  const listed = await listTaskViews(callApi, view, project, undefined, input);
+  const context = {
+    currentEmail: access.identity.principal.email ?? profile.agent.email,
+    agentEmail: dependencies.agentEmail ?? profile.agent.email,
+    today: new Date().toISOString().slice(0, 10),
+  };
+  const owner = assignee?.toLowerCase();
+  return [...new Map(listed.map((task) => [task.key, task])).values()].filter((task) => {
+    if (status && task.status !== status) return false;
+    if (excludeStatuses?.some((excluded) => task.status === excluded)) return false;
+    if (labels && !labels.every((label) => matchesLabel(task, label))) return false;
+    if (excludeLabels?.some((label) => matchesLabel(task, label))) return false;
+    if (!queries.every((ast) => evaluateFilterQuery(ast, task, context))) return false;
+    if (!owner) return true;
+    if (owner === 'unassigned') return task.assignee === null;
+    if (owner === 'agent' || owner === profile.agent.name.toLowerCase())
+      return task.assignee?.email?.toLowerCase() === profile.agent.email.toLowerCase();
+    return (
+      task.assignee?.email?.toLowerCase() === owner || task.assignee?.name.toLowerCase() === owner
+    );
+  });
+}
+
+function summarizeTasks(tasks: TaskSummary[]) {
+  function counts(keys: (task: TaskSummary) => string[]) {
+    const totals = new Map<string, number>();
+    for (const task of tasks) {
+      for (const key of new Set(keys(task))) totals.set(key, (totals.get(key) ?? 0) + 1);
+    }
+    return Object.fromEntries(
+      [...totals].sort(([a, left], [b, right]) => right - left || a.localeCompare(b)).slice(0, 50),
+    );
+  }
+  return toolResult({
+    total: tasks.length,
+    byStatus: counts((task) => [task.status]),
+    byPriority: counts((task) => [task.priority ?? 'none']),
+    byAssignee: counts((task) => [
+      task.assignee?.email?.toLowerCase() ?? task.assignee?.name ?? 'unassigned',
+    ]),
+    byProject: counts((task) => [task.project.key]),
+    byLabel: counts((task) => [
+      ...(task.labels ?? []).map((label) => (label.slug ?? label.name).toLowerCase()),
+      ...(task.tags ?? []).map((tag) => tag.toLowerCase()),
+    ]),
+  });
+}
+
 export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpToolDependencies) {
   const {
     callApi,
@@ -193,60 +397,22 @@ export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpT
     backend: taskBackend,
     access: taskAccessContext,
   } = dependencies;
-  const MCP_AGENT_EMAIL = tenantProfile.agent.email;
   const tenantTasks = `${tenantProfile.organizationName} tasks`;
+  const readAnnotations = { readOnlyHint: true, idempotentHint: true };
 
   server.registerTool(
     'task_list',
     {
       title: `List ${tenantTasks}`,
-      description: `List ${tenantTasks}. Use view=mine for tasks assigned to ${tenantProfile.agent.name}.`,
-      inputSchema: z.object({
-        filterQuery: z.string().max(2048).optional(),
-        view: z.enum(['open', 'mine', 'backlog', 'completed', 'all']).default('open'),
-        project: z.string().trim().min(1).max(40).optional(),
-        sprint: z.string().trim().min(1).max(80).optional(),
-        epic: z.string().trim().min(1).max(80).optional(),
-        issueType: z.enum(ISSUE_TYPES).optional(),
-        assignee: z.string().trim().max(320).optional(),
-        status: z.enum(['backlog', 'not_started', 'in_progress', 'blocked', 'done']).optional(),
-        limit: z.number().int().min(1).max(100).default(50),
-      }),
-      annotations: { readOnlyHint: true, idempotentHint: true },
+      description: `List ${tenantTasks}. Use view=mine for tasks assigned to ${tenantProfile.agent.name}. Continue with nextOffset while hasMore is true.`,
+      inputSchema: listInput,
+      annotations: readAnnotations,
     },
-    async ({ view, project, sprint, epic, issueType, assignee, status, limit, filterQuery }) => {
-      const agileFilters = { sprint, epic, issueType };
-      const listed =
-        view === 'all'
-          ? await listAcrossTaskViews(callApi, project, undefined, agileFilters)
-          : (
-              await apiValue<TaskListResponse>(
-                callApi,
-                taskListPath(view, project, undefined, agileFilters),
-              )
-            ).tasks;
-      const ast = filterQuery ? parseFilterQuery(filterQuery) : null;
-      const unique = new Map(listed.map((task) => [task.key, task]));
-      const normalizedAssignee = assignee?.toLowerCase();
-      const tasks = [...unique.values()]
-        .filter((task) => !ast || evaluateFilterQuery(ast, task, { currentEmail: MCP_AGENT_EMAIL }))
-        .filter((task) => !status || task.status === status)
-        .filter((task) => {
-          if (!normalizedAssignee) return true;
-          if (normalizedAssignee === 'unassigned') return task.assignee === null;
-          if (
-            normalizedAssignee === 'agent' ||
-            normalizedAssignee === tenantProfile.agent.name.toLowerCase()
-          ) {
-            return task.assignee?.email === MCP_AGENT_EMAIL;
-          }
-          return (
-            task.assignee?.email?.toLowerCase() === normalizedAssignee ||
-            task.assignee?.name.toLowerCase() === normalizedAssignee
-          );
-        })
-        .slice(0, limit);
-      return toolResult({ tasks, count: tasks.length });
+    async (input) => {
+      const matches = await matchingTasks(input, dependencies);
+      return Array.isArray(matches)
+        ? taskPage(sortTasks(matches, input.sort), input.offset, input.limit)
+        : matches;
     },
   );
 
@@ -254,18 +420,32 @@ export function registerTasksMcpTools(server: McpServer, dependencies: TasksMcpT
     'task_search',
     {
       title: `Search ${tenantTasks}`,
-      description: `Search open, backlog, and completed ${tenantProfile.organizationName} task titles and descriptions.`,
+      description: `Search open, backlog, and completed ${tenantProfile.organizationName} task titles and descriptions. Continue with nextOffset while hasMore is true.`,
       inputSchema: z.object({
         query: z.string().trim().min(1).max(120),
         project: z.string().trim().min(1).max(40).optional(),
-        limit: z.number().int().min(1).max(100).default(50),
+        ...pageFields,
       }),
-      annotations: { readOnlyHint: true, idempotentHint: true },
+      annotations: readAnnotations,
     },
-    async ({ query: searchQuery, project, limit }) => {
-      const listed = await listAcrossTaskViews(callApi, project, searchQuery);
-      const tasks = [...new Map(listed.map((task) => [task.key, task])).values()].slice(0, limit);
-      return toolResult({ tasks, count: tasks.length });
+    async ({ query: searchQuery, project, limit, offset }) => {
+      const listed = await listTaskViews(callApi, 'all', project, searchQuery);
+      return taskPage([...new Map(listed.map((task) => [task.key, task])).values()], offset, limit);
+    },
+  );
+
+  server.registerTool(
+    'task_summary',
+    {
+      title: `Summarize ${tenantTasks}`,
+      description:
+        'Count matching tasks by status, priority, assignee, project and label without task bodies. Up to 50 groups per field.',
+      inputSchema: taskFilters,
+      annotations: readAnnotations,
+    },
+    async (input) => {
+      const matches = await matchingTasks(input, dependencies);
+      return Array.isArray(matches) ? summarizeTasks(matches) : matches;
     },
   );
 

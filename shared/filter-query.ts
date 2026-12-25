@@ -1,3 +1,5 @@
+import { TASK_WORKFLOW_STATES } from './task-domain';
+
 /** Pure, bounded filter language. Dates are calendar dates in the caller's chosen timezone. */
 export type FilterNode =
   | { type: 'and' | 'or'; left: FilterNode; right: FilterNode }
@@ -87,30 +89,22 @@ export function parseFilterQuery(query: string): FilterNode {
           field,
         )
       )
-        return fail(`Unknown filter “${field}”`);
+        return fail(`Unknown filter “${field.slice(0, 48)}”`);
       if (!value) return fail(`Enter a value for ${field}`);
       if (field === 'priority' && !['high', 'medium', 'low', 'critical', 'none'].includes(value))
         return fail('Use priority high, medium, low, critical or none');
-      if (
-        field === 'status' &&
-        ![
-          'backlog',
-          'not_started',
-          'open',
-          'in_progress',
-          'blocked',
-          'review',
-          'done',
-          'cancelled',
-        ].includes(value)
-      )
+      if (field === 'status' && !TASK_WORKFLOW_STATES.some((status) => status === value))
         return fail('Unknown task status');
       if (field === 'type' && !['epic', 'story', 'task', 'bug', 'subtask'].includes(value))
         return fail('Use type epic, story, task, bug or subtask');
       if (field === 'points' && value !== 'none' && !/^(?:[<>]=?)?(?:0|[1-9]\d{0,3})$/.test(value))
         return fail('Use points:none or a number such as points:5 or points:>3');
-      if (field === 'assigned' && !['me', 'none'].includes(value) && !/^\S+@\S+\.\S+$/.test(value))
-        return fail('Use assigned:me, assigned:none or an email');
+      if (
+        field === 'assigned' &&
+        !['me', 'none', 'agent', 'human'].includes(value) &&
+        !/^\S+@\S+\.\S+$/.test(value)
+      )
+        return fail('Use assigned:me, assigned:none, assigned:agent, assigned:human or an email');
       return { type: 'predicate', field, value };
     }
     return { type: 'predicate', field: 'search', value: low };
@@ -156,14 +150,40 @@ export type FilterTask = {
   assignee?: { email: string | null } | null;
   labels?: readonly { name: string; slug?: string }[];
   tags?: readonly string[];
+  labelSlugs?: readonly string[];
   project?: { key: string; name: string };
   projects?: readonly { key: string; name: string }[];
   placements?: readonly { key: string; name: string }[];
 };
+export function matchesLabel(task: FilterTask, value: string) {
+  const label = value.toLowerCase();
+  return (
+    (task.labels ?? []).some(
+      (entry) => entry.slug?.toLowerCase() === label || entry.name.toLowerCase() === label,
+    ) ||
+    (task.labelSlugs ?? []).some((slug) => slug.toLowerCase() === label) ||
+    (task.tags ?? []).some((tag) => tag.toLowerCase() === label)
+  );
+}
+
+export const needsMeExcludedStatuses = ['backlog', 'done', 'cancelled'] as const;
+export const needsMeExcludedLabels = ['agent-context', 'parking-lot', 'waiting-hold'] as const;
+export const needsMeQuery = parseFilterQuery(
+  [
+    'assigned:me',
+    ...needsMeExcludedStatuses.map((status) => `!status:${status}`),
+    ...needsMeExcludedLabels.map((label) => `!@${label}`),
+  ].join(' & '),
+);
+
 export function evaluateFilterQuery(
   node: FilterNode,
   task: FilterTask,
-  context: { currentEmail?: string | undefined; today?: string | undefined } = {},
+  context: {
+    agentEmail?: string | undefined;
+    currentEmail?: string | undefined;
+    today?: string | undefined;
+  } = {},
 ): boolean {
   const today = context.today ?? new Date().toISOString().slice(0, 10);
   const day = (n: number) => {
@@ -216,12 +236,7 @@ export function evaluateFilterQuery(
       return `${task.title} ${task.description ?? ''} ${task.issueKey ?? ''} ${task.reference ?? ''}`
         .toLowerCase()
         .includes(value);
-    if (field === 'label')
-      return (
-        (task.labels ?? []).some(
-          (l) => (l.slug ?? l.name).toLowerCase() === value || l.name.toLowerCase() === value,
-        ) || (task.tags ?? []).some((t) => t.toLowerCase() === value)
-      );
+    if (field === 'label') return matchesLabel(task, value);
     if (field === 'project')
       return [
         ...(task.projects ?? []),
@@ -230,6 +245,8 @@ export function evaluateFilterQuery(
       ].some((p) => p.key.toLowerCase() === value || p.name.toLowerCase() === value);
     if (field === 'assigned') {
       const email = task.assignee?.email?.toLowerCase();
+      if (value === 'agent') return !!email && email === context.agentEmail?.toLowerCase();
+      if (value === 'human') return !!email && email !== context.agentEmail?.toLowerCase();
       return value === 'none'
         ? !email
         : value === 'me'

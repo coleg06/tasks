@@ -175,6 +175,8 @@ export type TaskRecord = {
   readonly epic?: TaskReference | null;
   readonly taskTypes?: readonly string[];
   readonly tags?: readonly string[];
+  /** Visible label aliases for filtering without duplicating display tags. */
+  readonly labelSlugs?: readonly string[];
   readonly parent?: TaskReference | null;
   readonly dependencies?: readonly TaskDependency[];
   readonly sprints?: readonly TaskSprintMembership[];

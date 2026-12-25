@@ -65,7 +65,10 @@ function d1Adapter(database: DatabaseSync) {
     return prepared;
   }
 
-  return { prepare } as unknown as Env['DB'];
+  return {
+    prepare,
+    batch: (statements: Prepared[]) => Promise.all(statements.map((statement) => statement.all())),
+  } as unknown as Env['DB'];
 }
 
 type SeedUser = {
@@ -477,6 +480,28 @@ describe.runIf(tenantProfile.tasks.apiMode === 'legacy')('D1 task read backend',
     }
   });
 
+  it('projects placed tasks onto the requested MCP board for project summaries', async () => {
+    const fixture = seededBackend();
+    try {
+      fixture.database.exec(`
+        INSERT INTO task_placements(task_id, project_id)
+        SELECT t.id, p.id FROM tasks t CROSS JOIN projects p
+        WHERE t.task_key = 'TASK-OPEN-HUMAN' AND p.project_key = 'PRIVATE'
+      `);
+      const backend = new D1TaskReadBackend(d1Adapter(fixture.database), true);
+      for (const project of ['PRIVATE', 'project:PRIVATE']) {
+        const batches = await backend.listMcpTaskViews(
+          { view: 'all', search: '', project, sort: '', hideAgentTasks: false },
+          taskAccess(fixture.reader),
+          0,
+        );
+        expect(batches.flat().map((task) => task.project.key)).toEqual(['PRIVATE', 'PRIVATE']);
+      }
+    } finally {
+      fixture.database.close();
+    }
+  });
+
   it('pages past 500 matching tasks with an opaque continuation cursor', async () => {
     const fixture = seededBackend();
     try {
@@ -492,6 +517,22 @@ describe.runIf(tenantProfile.tasks.apiMode === 'legacy')('D1 task read backend',
       fixture.database.exec('COMMIT');
 
       const context = taskAccess(fixture.reader);
+      const query = {
+        view: 'all' as const,
+        search: 'Pagination task',
+        project: '',
+        sort: '',
+        hideAgentTasks: false,
+      };
+      const pages = await Promise.all(
+        [0, 500].map((offset) => fixture.backend.listMcpTaskViews(query, context, offset)),
+      );
+      expect(pages.map((page) => page.map((batch) => batch.length))).toEqual([
+        [500, 0, 0],
+        [5, 0, 0],
+      ]);
+      expect(new Set(pages.flat(2).map((row) => row.key)).size).toBe(505);
+      expect(await fixture.backend.listTasksForApi(query, context)).toHaveLength(500);
       const first = await fixture.backend.listTasks(
         { search: 'Pagination task', statuses: ['in_progress'], limit: 500 },
         context,
@@ -842,4 +883,54 @@ describe.runIf(tenantProfile.tasks.apiMode === 'legacy')('D1 task read backend',
       fixture.database.close();
     }
   });
+});
+
+it('applies Needs Me before the view limit and respects private label visibility', async () => {
+  const fixture = seededBackend();
+  try {
+    const context = taskAccess(fixture.reader);
+    const query = {
+      view: 'mine' as const,
+      search: 'Queue item',
+      project: '',
+      sort: '',
+      hideAgentTasks: false,
+      needsMe: true,
+    };
+    for (let i = 0; i < 503; i++)
+      fixture.addTask({
+        key: `TASK-QUEUE-${i}`,
+        seq: 1000 + i,
+        title: `Queue item ${i}`,
+        status: i < 500 ? 'backlog' : 'blocked',
+        assignee: fixture.reader.id,
+      });
+    const db = fixture.database;
+    db.prepare(
+      "INSERT INTO labels(workspace_id,slug,name) SELECT workspace_id,'parking-lot','Storage' FROM tasks WHERE task_key='TASK-QUEUE-500'",
+    ).run();
+    db.prepare(
+      "INSERT INTO labels(workspace_id,slug,name,owner_user_id) SELECT workspace_id,'waiting-hold','Waiting',? FROM tasks WHERE task_key='TASK-QUEUE-501'",
+    ).run(fixture.owner.id);
+    db.exec(
+      `INSERT INTO task_labels(task_id,label_id) SELECT t.id,l.id FROM tasks t JOIN labels l ON t.workspace_id=l.workspace_id WHERE (t.task_key='TASK-QUEUE-500' AND l.slug='parking-lot') OR (t.task_key='TASK-QUEUE-501' AND l.slug='waiting-hold')`,
+    );
+    const visible = await fixture.backend.listTasksForApi(query, context);
+    expect(visible.map((row) => row.key).sort()).toEqual(['TASK-QUEUE-501', 'TASK-QUEUE-502']);
+    expect(visible.flatMap((row) => row.labels)).toEqual([]);
+    const all = await fixture.backend.listTasksForApi(
+      { ...query, needsMe: false, search: 'Queue item 500' },
+      context,
+    );
+    expect(all[0]?.labels[0]?.slug).toBe('parking-lot');
+    const portable = await fixture.backend.listTasks({ search: 'Queue item 50' }, context);
+    const find = (key: string) => portable.tasks.find((row) => row.reference.native === key);
+    expect(find('TASK-QUEUE-500')).toMatchObject({
+      tags: ['Storage'],
+      labelSlugs: ['parking-lot'],
+    });
+    expect(find('TASK-QUEUE-501')).toMatchObject({ tags: [], labelSlugs: [] });
+  } finally {
+    fixture.database.close();
+  }
 });

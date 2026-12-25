@@ -192,6 +192,16 @@ describe.skipIf(tenantProfile.tasks.apiMode !== 'legacy')(
         expect(value.task.key).toBeTruthy();
         const mine = await client.callTool({ name: 'task_list', arguments: { view: 'mine' } });
         expect(JSON.stringify(mine)).toContain(value.task.key);
+        const saved = await client.callTool({
+          name: 'saved_filter_create',
+          arguments: { name: 'Owned', query: 'assigned:me & assigned:human & !assigned:agent' },
+        });
+        expect(saved.isError).not.toBe(true);
+        const summary = await client.callTool({
+          name: 'task_summary',
+          arguments: { view: 'mine', savedFilter: 'Owned', filterQuery: 'search:Personal owner' },
+        });
+        expect(summary.structuredContent).toMatchObject({ total: 1 });
         const row = await server.env.DB.prepare(
           'SELECT assignee_user_id FROM tasks WHERE task_key = ?',
         )

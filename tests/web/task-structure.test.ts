@@ -15,6 +15,9 @@ import { TaskRow } from '../../web/src/tasks/TaskRow';
 const state = vi.hoisted(() => ({
   pageTasks: [] as TaskDetail[],
   viewMode: 'list',
+  view: 'all',
+  needsMe: false,
+  updateSearch: vi.fn(),
   create: vi.fn(),
   save: vi.fn(),
   reorder: vi.fn(),
@@ -29,8 +32,12 @@ vi.mock('../../web/src/api/client', () => ({
   },
 }));
 vi.mock('../../web/src/router', () => ({
-  useTasksSearch: () => ({ view: 'all', viewMode: state.viewMode }),
-  useUpdateSearch: () => vi.fn(),
+  useTasksSearch: () => ({
+    view: state.view,
+    viewMode: state.viewMode,
+    needsMe: state.needsMe ? 'yes' : undefined,
+  }),
+  useUpdateSearch: () => state.updateSearch,
 }));
 vi.mock('../../web/src/api/customization', () => ({
   useLabels: () => ({ data: [] }),
@@ -47,7 +54,7 @@ vi.mock('../../web/src/api/queries', () => ({
     data: {
       permissions: ['tasks.view'],
       features: { placements: true, projects: true },
-      user: { timezone: 'UTC' },
+      user: { timezone: 'UTC', email: 'owner@example.test' },
     },
   }),
   usePatchTask: () => ({ mutate: state.patch }),
@@ -85,6 +92,9 @@ let container: HTMLDivElement;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.clearAllMocks();
+  state.viewMode = 'list';
+  state.view = 'all';
+  state.needsMe = false;
   state.create.mockResolvedValue({});
   state.save.mockResolvedValue({});
   state.reorder.mockResolvedValue({});
@@ -315,4 +325,45 @@ it('uses placement edit rights in selection and calendar', async () => {
   state.viewMode = 'calendar';
   await render(createElement(TasksPage));
   expect(container.querySelector<HTMLButtonElement>('.calendar-card')?.draggable).toBe(true);
+});
+
+it('toggles Needs Me for the current user, with legacy labels and portable tags', async () => {
+  state.view = 'mine';
+  const mine = { ...sharedTask, assignee: { name: 'Owner', email: 'OWNER@example.test' } };
+  state.pageTasks = [
+    mine,
+    { ...mine, key: 'blocked', title: 'Actionable', status: 'blocked' },
+    { ...mine, key: 'parked', title: 'Parked', status: 'backlog' },
+    { ...mine, key: 'closed', title: 'Closed', status: 'done' },
+    { ...mine, key: 'cancelled', title: 'Cancelled item', status: 'cancelled' },
+    { ...mine, key: 'tag', title: 'Portable hold', tags: ['Waiting-Hold'] },
+    {
+      ...mine,
+      key: 'label',
+      title: 'Labeled context',
+      labels: [{ id: 1, slug: 'agent-context', name: 'Context', color: null }],
+    },
+    {
+      ...mine,
+      key: 'name',
+      title: 'Parking label',
+      labels: [{ id: 2, name: 'parking-lot', color: null }],
+    },
+    { ...mine, key: 'other', title: 'Another owner', assignee: null },
+  ];
+  const toggle = () =>
+    [...container.querySelectorAll('button')].find((button) => button.textContent === 'Needs Me');
+  await render(createElement(TasksPage));
+  expect(container.textContent).toContain('Parked');
+  act(() => toggle()?.click());
+  expect(state.updateSearch).toHaveBeenCalledWith({ needsMe: 'yes' });
+  state.needsMe = true;
+  await render(createElement(TasksPage));
+  expect(toggle()?.getAttribute('aria-pressed')).toBe('true');
+  expect(container.textContent).toContain('Parent task');
+  expect(container.textContent).toContain('Actionable');
+  for (const hidden of state.pageTasks.slice(2))
+    expect(container.textContent).not.toContain(hidden.title);
+  act(() => toggle()?.click());
+  expect(state.updateSearch).toHaveBeenLastCalledWith({ needsMe: undefined });
 });

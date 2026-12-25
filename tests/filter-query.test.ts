@@ -20,6 +20,7 @@ const matches = (query: string, value = task) =>
   evaluateFilterQuery(parseFilterQuery(query), value, {
     today: '2026-12-01',
     currentEmail: 'me@example.org',
+    agentEmail: 'agent@example.org',
   });
 describe('safe filter query language', () => {
   it('honors precedence, negation, groups and quoted labels', () => {
@@ -45,6 +46,24 @@ describe('safe filter query language', () => {
     expect(matches('assigned:none', { ...task, assignee: null })).toBe(true);
     expect(matches('assigned:ME@example.org')).toBe(true);
     expect(matches('globalThis.process.exit')).toBe(false);
+  });
+  it('distinguishes the agent from the caller, humans and missing addresses', () => {
+    const agent = { ...task, assignee: { email: 'AGENT@example.org' } };
+    expect(matches('assigned:agent & !assigned:human & !assigned:me', agent)).toBe(true);
+    expect(matches('assigned:human & assigned:me & !assigned:agent')).toBe(true);
+    expect(matches('assigned:human | assigned:agent', { ...task, assignee: { email: null } })).toBe(
+      false,
+    );
+    expect(evaluateFilterQuery(parseFilterQuery('assigned:agent'), agent)).toBe(false);
+    expect(evaluateFilterQuery(parseFilterQuery('assigned:human'), task)).toBe(true);
+    expect(() => parseFilterQuery('assigned:unknown')).toThrow(/assigned:agent, assigned:human/);
+    expect(() => parseFilterQuery(`${'x'.repeat(2000)}:y`)).toThrow(/^.{1,110}$/);
+  });
+  it('negates label names, slugs and portable tags case-insensitively', () => {
+    const row = { ...task, labels: [{ name: 'Long name', slug: 'context' }], tags: ['Hold'] };
+    for (const query of ['!@"Long Name"', '!@CONTEXT', '!@hold'])
+      expect(matches(query, row)).toBe(false);
+    expect(matches('!@other & !@missing', row)).toBe(true);
   });
   it.each([
     '',

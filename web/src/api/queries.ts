@@ -30,6 +30,7 @@ export type TaskFilters = {
   q?: string | undefined;
   sort?: string | undefined;
   hideAgent?: boolean | undefined;
+  needsMe?: boolean | undefined;
   sprint?: string | undefined;
   epic?: string | undefined;
   issueType?: string | undefined;

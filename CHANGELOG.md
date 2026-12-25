@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.20.0
+
+- Page through MCP task lists and search results with offsets and total counts. Sort lists by update time, priority or due date.
+- Filter MCP lists and summaries by label, saved filter or inline query. Use `task_summary` for counts by status, priority, assignee, project and label.
+- Use `assigned:agent` and `assigned:human` in filter queries to distinguish the configured agent from other assignees.
+- The My Work summary now excludes backlog tasks. The Needs Me quick filter also hides tasks labeled `agent-context`, `parking-lot` or `waiting-hold` and keeps the current project, search and filters.
+
 ## 1.19.0
 
 - Add the optional `placements` module for shared tasks on multiple projects within one workspace. Each project has its own section and manual order. Members share the task, comments, files and completion state.

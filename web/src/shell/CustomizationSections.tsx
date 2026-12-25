@@ -33,7 +33,10 @@ export function CustomizationSections() {
   try {
     const ast = parseFilterQuery(query);
     count = (tasks.data ?? []).filter((t) =>
-      evaluateFilterQuery(ast, t, { currentEmail: bootstrap.data?.user?.email }),
+      evaluateFilterQuery(ast, t, {
+        currentEmail: bootstrap.data?.user?.email,
+        agentEmail: tenantProfile.agent.email,
+      }),
     ).length;
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);

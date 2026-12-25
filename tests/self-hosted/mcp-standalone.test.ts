@@ -87,6 +87,7 @@ describe('standalone MCP composition', () => {
     expect(result.result.tools.map((tool: { name: string }) => tool.name)).toEqual([
       'task_list',
       'task_search',
+      'task_summary',
       'project_sections_list',
       'project_section_save',
       'task_reorder',
@@ -114,9 +115,271 @@ describe('standalone MCP composition', () => {
       'sprint_complete',
       'sprint_delete',
     ]);
+    expect(result.result.tools).toContainEqual(
+      expect.objectContaining({
+        name: 'task_summary',
+        annotations: expect.objectContaining({ readOnlyHint: true, idempotentHint: true }),
+      }),
+    );
     expect(JSON.stringify(result)).toContain('Fixture tenant');
     // The injected tenant, not the compiled default profile, names the tools.
     expect(JSON.stringify(result)).not.toContain(`${tenantProfile.organizationName} tasks`);
+  });
+
+  function readFixture() {
+    const { handler, authenticate, callApi } = fixture();
+    authenticate.mockResolvedValue({ ...identity, scope: 'read' });
+    const base = {
+      title: 'Sensitive title',
+      description: 'Sensitive description',
+      status: 'in_progress',
+      priority: 'low',
+      dueDate: null,
+      updatedAt: '2026-01-02',
+      assignee: profile.agent,
+      project: { key: 'P' },
+      labels: [{ slug: 'action', name: 'Take Action' }],
+      tags: ['Urgent'],
+    };
+    const rows = [
+      { ...base, key: 'a' },
+      {
+        ...base,
+        key: 'b',
+        tags: ['hold'],
+        priority: 'high',
+        dueDate: '2026-03-01',
+        updatedAt: '2026-01-03',
+      },
+      {
+        ...base,
+        key: 'c',
+        tags: ['urgent', 'action'],
+        status: 'blocked',
+        priority: null,
+        dueDate: '2026-02-01',
+        updatedAt: '2026-01-01',
+        assignee: null,
+      },
+      {
+        ...base,
+        key: 'd',
+        status: 'done',
+        project: { key: 'Q' },
+        labels: [],
+        assignee: { name: 'Owner', email: 'owner@example.test' },
+      },
+    ];
+    callApi.mockImplementation(async (path) => {
+      if (path.endsWith('/saved-filters'))
+        return Response.json({
+          filters: [
+            { key: 'first', name: 'Active', query: 'assigned:agent | status:blocked' },
+            { key: 'second', name: 'Other', query: 'assigned:human' },
+          ],
+        });
+      const view = new URLSearchParams(path.split('?')[1]).get('view');
+      return Response.json({
+        tasks:
+          view === 'completed'
+            ? rows.slice(3)
+            : view === 'backlog'
+              ? rows.slice(0, 1)
+              : rows.slice(0, 3),
+      });
+    });
+    const call = async (name: string, args: Record<string, unknown> = {}) =>
+      (await rpc(await handler(request('tools/call', { name, arguments: args })))).result;
+    return { call, callApi, rows };
+  }
+
+  it('slices unique list and search results after filtering, including the last and empty pages', async () => {
+    const { call, rows, callApi } = readFixture();
+    for (const [name, args] of [
+      ['task_list', { view: 'all' }],
+      ['task_search', { query: 'a & b', project: 'P' }],
+    ] as const) {
+      expect((await call(name, { ...args, limit: 2 })).structuredContent).toEqual({
+        tasks: rows.slice(0, 2),
+        count: 2,
+        totalCount: 4,
+        hasMore: true,
+        nextOffset: 2,
+      });
+      expect((await call(name, { ...args, offset: 2 })).structuredContent).toEqual({
+        tasks: rows.slice(2),
+        count: 2,
+        totalCount: 4,
+        hasMore: false,
+        nextOffset: null,
+      });
+      expect((await call(name, { ...args, offset: 10 })).structuredContent).toEqual({
+        tasks: [],
+        count: 0,
+        totalCount: 4,
+        hasMore: false,
+        nextOffset: null,
+      });
+      expect((await call(name, { ...args, offset: -1 })).isError).toBe(true);
+    }
+    expect(callApi).toHaveBeenCalledWith(
+      '/api/agent/v1/tasks?view=open&project=P&q=a+%26+b',
+      undefined,
+    );
+  });
+
+  it('continues full internal pages without interleaving the next view or losing filtered totals', async () => {
+    const { call, callApi, rows } = readFixture();
+    const listTaskPage = vi.fn(async (_path: string, offset: number) =>
+      Response.json({
+        batches:
+          offset === 0
+            ? [
+                Array.from({ length: 500 }, (_, i) => ({ ...rows[0], key: String(i) })),
+                [rows[2]],
+                [rows[3]],
+              ]
+            : [[rows[1]], [], []],
+      }),
+    );
+    Object.assign(callApi, { listTaskPage });
+    const page = await call('task_list', { view: 'all', offset: 500, limit: 2 });
+    expect(page.structuredContent).toEqual({
+      tasks: rows.slice(1, 3),
+      count: 2,
+      totalCount: 503,
+      hasMore: true,
+      nextOffset: 502,
+    });
+    expect(listTaskPage.mock.calls.map(([, offset]) => offset)).toEqual([0, 500]);
+    const summary = await call('task_summary', { view: 'all', labels: ['hold'] });
+    expect(summary.structuredContent.total).toBe(1);
+  });
+
+  it('keeps default order, orders priority highest first, and puts undated tasks last', async () => {
+    const { call } = readFixture();
+    for (const [sort, keys] of Object.entries({
+      default: 'abc',
+      priority: 'bac',
+      due_date: 'cba',
+      updated_asc: 'cab',
+      updated_desc: 'bac',
+    })) {
+      const result = await call('task_list', { sort });
+      expect(result.structuredContent.tasks.map((row: { key: string }) => row.key).join('')).toBe(
+        keys,
+      );
+    }
+  });
+
+  it('intersects saved and inline queries, labels, exclusions and statuses before counting', async () => {
+    const { call, rows, callApi } = readFixture();
+    for (const savedFilter of ['first', 'Active']) {
+      const filters = {
+        view: 'all',
+        savedFilter,
+        labels: ['TAKE ACTION', 'urgent'],
+        excludeLabels: ['HOLD'],
+        excludeStatuses: ['blocked', 'cancelled'],
+        filterQuery: 'assigned:me | assigned:none',
+        sprint: 'active',
+        epic: 'none',
+        issueType: 'task',
+      };
+      expect((await call('task_list', filters)).structuredContent).toMatchObject({
+        tasks: [rows[0]],
+        totalCount: 1,
+      });
+      expect((await call('task_summary', filters)).structuredContent).toEqual({
+        total: 1,
+        byStatus: { in_progress: 1 },
+        byPriority: { low: 1 },
+        byAssignee: { [profile.agent.email]: 1 },
+        byProject: { P: 1 },
+        byLabel: { action: 1, urgent: 1 },
+      });
+    }
+    expect(callApi).toHaveBeenCalledWith(
+      '/api/agent/v1/tasks?view=open&sprint=active&epic=none&issueType=task',
+      undefined,
+    );
+    expect(
+      (await call('task_list', { labels: ['action'], excludeLabels: ['hold'] })).structuredContent
+        .totalCount,
+    ).toBe(2);
+    expect(
+      (await call('task_list', { excludeLabels: ['action'] })).structuredContent.totalCount,
+    ).toBe(0);
+    expect(
+      (await call('task_summary', { view: 'all', savedFilter: 'Other' })).structuredContent
+        .byProject,
+    ).toEqual({ Q: 1 });
+    expect(
+      (await call('task_summary', { status: 'blocked', assignee: 'unassigned' })).structuredContent
+        .total,
+    ).toBe(1);
+  });
+
+  it('returns only aggregate counts with unique labels per task and bounded top groups', async () => {
+    const { call, callApi, rows } = readFixture();
+    const result = await call('task_summary', { view: 'all' });
+    expect(result.structuredContent).toEqual({
+      total: 4,
+      byStatus: { in_progress: 2, blocked: 1, done: 1 },
+      byPriority: { low: 2, high: 1, none: 1 },
+      byAssignee: { [profile.agent.email]: 2, unassigned: 1, 'owner@example.test': 1 },
+      byProject: { P: 3, Q: 1 },
+      byLabel: { action: 3, urgent: 3, hold: 1 },
+    });
+    expect(JSON.stringify(result)).not.toContain('Sensitive');
+    callApi.mockResolvedValue(
+      Response.json({
+        tasks: Array.from({ length: 70 }, (_, i) => ({
+          ...rows[0],
+          key: String(i),
+          tags: [String(i)],
+          assignee: { name: String(i), email: null },
+        })),
+      }),
+    );
+    const summary = (await call('task_summary')).structuredContent;
+    expect(summary.total).toBe(70);
+    expect(Object.keys(summary.byAssignee)).toHaveLength(50);
+    expect(Object.keys(summary.byLabel)).toHaveLength(50);
+    expect(summary.byLabel.action).toBe(70);
+  });
+
+  it('fails closed for invalid or inaccessible filters and rejects over-budget inputs', async () => {
+    const { call, callApi } = readFixture();
+    expect((await call('task_list', { savedFilter: 'active' })).content[0].text).toContain(
+      'saved_filter_not_found',
+    );
+    callApi.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+    expect((await call('task_summary', { savedFilter: 'first' })).content[0].text).toContain(
+      'saved_filters_unavailable',
+    );
+    callApi.mockResolvedValueOnce(
+      Response.json({
+        filters: [
+          { key: 'a', name: 'Same', query: 'p1' },
+          { key: 'b', name: 'Same', query: 'p2' },
+        ],
+      }),
+    );
+    expect((await call('task_list', { savedFilter: 'Same' })).content[0].text).toContain(
+      'ambiguous_saved_filter',
+    );
+    expect((await call('task_list', { filterQuery: 'assigned:bad' })).content[0].text).toContain(
+      'invalid_filter_query',
+    );
+    for (const args of [
+      { excludeStatuses: ['bad'] },
+      { labels: Array(51).fill('a') },
+      { excludeLabels: Array(300).fill('a') },
+    ]) {
+      expect((await call('task_summary', args)).isError).toBe(true);
+    }
+    expect(callApi).toHaveBeenCalledTimes(3);
   });
 
   it('routes labels, saved filters and project customization through the authorized API', async () => {

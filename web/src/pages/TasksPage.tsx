@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Command, EyeOff, Keyboard, ListTodo, Plus, Search, Settings, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { evaluateFilterQuery, parseFilterQuery } from '../../../shared/filter-query';
+import { evaluateFilterQuery, needsMeQuery, parseFilterQuery } from '../../../shared/filter-query';
 import { addLocalDays } from '../../../shared/local-date';
 import { defaultRuntimeFeatures } from '../../../shared/runtime-features';
 import { tenantProfile } from '../../../shared/tenant-profile';
@@ -73,6 +73,7 @@ export function TasksPage() {
   );
   const canViewEvents = features.events && permissions.includes('events.view');
   const effectiveView = canViewTasks ? search.view : 'mine';
+  const needsMe = canViewTasks && effectiveView === 'mine' && search.needsMe === 'yes';
   const hideAgentTasks =
     tenantProfile.agent.enabled &&
     tenantProfile.capabilities.hideAgentTasks &&
@@ -117,6 +118,7 @@ export function TasksPage() {
     Boolean(activeProject && activeProject.type !== 'personal');
   const effectiveLayout: 'list' | 'board' | 'planning' | 'sprint' = (() => {
     const requested = search.layout;
+    if (needsMe && requested !== 'board') return 'list';
     if (requested) {
       if (!supportsAgileViews && (requested === 'planning' || requested === 'sprint')) {
         return 'list';
@@ -159,12 +161,14 @@ export function TasksPage() {
           : selectedSort
             ? { sort: selectedSort }
             : {}),
+      ...(needsMe ? { needsMe: true } : {}),
       ...(hideAgentTasks ? { hideAgent: true } : {}),
     }),
     [
       effectiveLayout,
       effectiveView,
       hideAgentTasks,
+      needsMe,
       isAgileWorkspaceView,
       search.project,
       search.q,
@@ -196,7 +200,7 @@ export function TasksPage() {
   const projectEpics = useMemo(() => projectEpicsQuery.data ?? [], [projectEpicsQuery.data]);
   const assignedEventWork = useAssignedEventWorkItems(
     { ...(search.q ? { q: search.q } : {}) },
-    canViewEvents && effectiveView === 'mine',
+    canViewEvents && effectiveView === 'mine' && !needsMe,
   );
   const currentEmail = bootstrap.data?.user?.email;
   const canConfigureProject =
@@ -251,17 +255,30 @@ export function TasksPage() {
   );
 
   const filteredRows = useMemo(() => {
-    const base = filterTasks(tasks.data ?? [], filters, currentEmail, hideAgentTasks, today);
+    const context = { currentEmail, agentEmail: tenantProfile.agent.email };
+    const candidates = filterTasks(tasks.data ?? [], filters, currentEmail, hideAgentTasks, today);
+    const base = needsMe
+      ? candidates.filter((task) => evaluateFilterQuery(needsMeQuery, task, context))
+      : candidates;
     if (!search.filter) return base;
     const saved = savedFilters.data?.find((f) => f.key === search.filter);
     if (!saved) return [];
     try {
       const ast = parseFilterQuery(saved.query);
-      return base.filter((t) => evaluateFilterQuery(ast, t, { currentEmail }));
+      return base.filter((t) => evaluateFilterQuery(ast, t, context));
     } catch {
       return [];
     }
-  }, [currentEmail, filters, hideAgentTasks, tasks.data, today, search.filter, savedFilters.data]);
+  }, [
+    currentEmail,
+    filters,
+    hideAgentTasks,
+    needsMe,
+    tasks.data,
+    today,
+    search.filter,
+    savedFilters.data,
+  ]);
   const rows = useMemo(
     () =>
       (effectiveView === 'today' || effectiveView === 'upcoming') &&
@@ -370,18 +387,25 @@ export function TasksPage() {
 
   const heading = !canViewTasks
     ? 'My Tasks'
-    : activeProject
-      ? `${activeProject.name} · ${viewLabels[search.view]}`
-      : viewLabels[search.view];
-  const eventRows = assignedEventWork.data ?? [];
+    : needsMe
+      ? 'Needs Me'
+      : activeProject
+        ? `${activeProject.name} · ${viewLabels[search.view]}`
+        : viewLabels[search.view];
+  const eventRows = needsMe ? [] : (assignedEventWork.data ?? []);
   const total = (tasks.data?.length ?? 0) + eventRows.length;
   const hasFilters =
-    activeFilterCount(filters) > 0 || Boolean(search.q) || Boolean(search.filter) || hideAgentTasks;
+    needsMe ||
+    activeFilterCount(filters) > 0 ||
+    Boolean(search.q) ||
+    Boolean(search.filter) ||
+    hideAgentTasks;
 
   function clearAllFilters(tag?: string) {
     setDraftQuery('');
     updateSearch({
       q: undefined,
+      needsMe: undefined,
       label: tag,
       ...(tag
         ? { view: 'all' as const, project: undefined, task: undefined, layout: undefined }
@@ -473,7 +497,11 @@ export function TasksPage() {
                   updateSearch({ layout: undefined, viewMode: undefined });
                 } else {
                   setListOverrideProject(undefined);
-                  updateSearch({ layout: tabKey, viewMode: undefined });
+                  updateSearch({
+                    layout: tabKey,
+                    viewMode: undefined,
+                    ...(tabKey === 'board' ? {} : { needsMe: undefined }),
+                  });
                 }
               }}
               type="button"
@@ -610,6 +638,18 @@ export function TasksPage() {
             </>
           ) : null}
         </div>
+
+        {canViewTasks && effectiveView === 'mine' && !isAgileWorkspaceView && (
+          <button
+            type="button"
+            aria-pressed={needsMe}
+            className={`button-quiet tasks-agent-toggle${needsMe ? ' is-active' : ''}`}
+            title="My active tasks without context, parking lot or hold labels"
+            onClick={() => updateSearch({ needsMe: needsMe ? undefined : 'yes' })}
+          >
+            Needs Me
+          </button>
+        )}
 
         {canViewTasks &&
         tenantProfile.agent.enabled &&

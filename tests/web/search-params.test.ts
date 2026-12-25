@@ -106,3 +106,10 @@ it('retains board facets while navigating between agenda views and projects', ()
     group: 'priority',
   });
 });
+
+it('keeps Needs Me on reload and clears it when switching to other views', () => {
+  const mine = validateSearch({ view: 'mine', needsMe: 'yes' });
+  expect(mine).toEqual({ view: 'mine', needsMe: 'yes' });
+  expect(validateSearch({ ...mine, view: 'backlog' })).toEqual({ view: 'backlog' });
+  expect(validateSearch({ ...mine, ...taskViewNavigation('mine') })).toEqual({ view: 'mine' });
+});

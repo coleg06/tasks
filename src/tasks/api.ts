@@ -57,7 +57,7 @@ import { projectSettingsPatchSchema, taskMutationSchema, taskPatchSchema } from 
 import { bulkTaskSchema } from '../shared/task-bulk-schema';
 import { sortKey, taskAssignmentNotification, taskKeyForCreation } from './service';
 import { relationships } from './structure';
-import { mcpTaskViewUnionRequests, normalizeTaskView } from './views';
+import { mcpTaskListOffsets, normalizeTaskView } from './views';
 
 export type { TaskAppEnv, TaskIdentity } from '../app-env';
 export { requireTasksSession } from '../identity/context';
@@ -743,19 +743,24 @@ export async function listTasks(context: AppContext) {
       503,
     );
   }
-  const tasks = await taskReadBackend(context).listTasksForApi(
-    {
-      view: mcpTaskViewUnionRequests.has(context.req.raw) ? 'mcp-union' : view,
-      search: query,
-      project,
-      sort: requestedSort,
-      hideAgentTasks,
-      ...(sprint ? { sprint } : {}),
-      ...(epic ? { epic } : {}),
-      ...(issueType ? { issueType } : {}),
-    },
-    taskAccessContext(identity),
-  );
+  const filters = {
+    view,
+    search: query,
+    project,
+    sort: requestedSort,
+    hideAgentTasks,
+    needsMe: view === 'mine' && context.req.query('needsMe') === '1',
+    ...(sprint ? { sprint } : {}),
+    ...(epic ? { epic } : {}),
+    ...(issueType ? { issueType } : {}),
+  };
+  const backend = taskReadBackend(context);
+  const access = taskAccessContext(identity);
+  const offset = mcpTaskListOffsets.get(context.req.raw);
+  if (offset !== undefined) {
+    return context.json({ batches: await backend.listMcpTaskViews(filters, access, offset) });
+  }
+  const tasks = await backend.listTasksForApi(filters, access);
   return context.get('mobileAdapter') ? context.json({ tasks }) : context.json({ tasks, view });
 }
 

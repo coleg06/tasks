@@ -6,7 +6,7 @@ import { effectivePermissionKeys } from '../auth/permissions';
 import type { Env } from '../env';
 import { publicOrigin } from '../runtime/identity-config';
 import { tenantRuntimeAdapters } from '../runtime/tenant-adapters';
-import { mcpTaskViewUnionRequests } from '../tasks/views';
+import { mcpTaskListOffsets } from '../tasks/views';
 import type { McpClientIdentity } from './auth';
 import { MCP_CLIENT_HEADER, MCP_GATEWAY_HEADER } from './auth';
 import {
@@ -57,6 +57,7 @@ export async function createTasksMcpHandler(dependencies: McpDependencies) {
       registerTasksMcpTools(server, {
         client: dependencies.client,
         profile,
+        agentEmail: tenantProfile.agent.email,
         backend: tenantRuntimeAdapters.createTaskReadBackend(dependencies.env),
         access: {
           identity: {
@@ -108,18 +109,18 @@ export function createMcpApiCaller(
   const authorization = request.headers.get('Authorization');
   const clientToken = request.headers.get(MCP_CLIENT_HEADER);
   const origin = new URL(request.url).origin;
-  const call = (path: string, init: RequestInit = {}, acrossTaskViews = false) => {
+  const call = (path: string, init: RequestInit = {}, offset?: number) => {
     const headers = new Headers(init.headers);
     headers.set(MCP_GATEWAY_HEADER, gatewayToken);
     if (authorization) headers.set('Authorization', authorization);
     if (clientToken) headers.set(MCP_CLIENT_HEADER, clientToken);
     const url = new URL(path, origin);
-    if (!acrossTaskViews) return Promise.resolve(appRequest(url, { ...init, headers }));
+    if (offset === undefined) return Promise.resolve(appRequest(url, { ...init, headers }));
     const internalRequest = new Request(url, { headers });
-    mcpTaskViewUnionRequests.add(internalRequest);
+    mcpTaskListOffsets.set(internalRequest, offset);
     return Promise.resolve(appRequest(internalRequest));
   };
   return Object.assign(call, {
-    listAcrossTaskViews: (path: string) => call(path, undefined, true),
+    listTaskPage: (path: string, offset: number) => call(path, undefined, offset),
   });
 }

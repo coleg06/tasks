@@ -16,6 +16,7 @@ import {
   Settings,
   SlidersHorizontal,
   UserRound,
+  UserRoundCheck,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -190,12 +191,24 @@ export function Sidebar({
         {showTaskWorkspace ? (
           <nav className="tasks-nav" aria-label="Task views">
             <DueReminders />
+            {canViewTasks && (
+              <Link
+                className={onTasks && search.needsMe ? 'is-active' : ''}
+                onClick={closeMobile}
+                search={mergeSearch({ ...taskViewNavigation('mine'), needsMe: 'yes' })}
+                title="My active tasks without context, parking lot or hold labels"
+                to="/"
+              >
+                <UserRoundCheck aria-hidden="true" />
+                Needs Me
+              </Link>
+            )}
             {(Object.keys(viewLabels) as TaskView[]).map((view) => {
               const Icon = viewIcons[view];
               return (
                 <Link
                   activeOptions={{ exact: true, includeSearch: false }}
-                  className={onTasks && search.view === view ? 'is-active' : ''}
+                  className={onTasks && !search.needsMe && search.view === view ? 'is-active' : ''}
                   key={view}
                   title={
                     view === 'open'

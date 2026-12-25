@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { evaluateFilterQuery, needsMeQuery } from '../../shared/filter-query';
+import { tenantProfile } from '../../shared/tenant-profile';
 import { api } from '../../web/src/api/client';
 
 vi.mock('../../shared/tenant-profile', async (importOriginal) => {
@@ -150,5 +152,41 @@ it('creates children without a synthetic project when the parent has no membersh
     projectKey: parent.project.key,
     parentTaskKey: parent.key,
   });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('keeps Needs Me scoped to the caller through portable cursor pages and matches tags', async () => {
+  const currentEmail = 'owner@example.test';
+  const fetch = vi.fn(async (input: string) => {
+    const params = new URL(input, 'https://example.test').searchParams;
+    expect(params.get('assignee')).toBe('me');
+    expect(params.get('status')?.split(',')).not.toContain('backlog');
+    const first = !params.has('cursor');
+    return Response.json({
+      tasks: [
+        {
+          reference: reference(first ? 1 : 2),
+          revision: 'v1',
+          status: 'in_progress',
+          tags: first ? ['Waiting Hold'] : ['action'],
+          labelSlugs: first ? ['waiting-hold'] : ['action'],
+          assignee: { email: currentEmail, name: 'Owner' },
+        },
+      ],
+      nextCursor: first ? 'next' : null,
+    });
+  });
+  vi.stubGlobal('fetch', fetch);
+  const rows = await api.tasks({ view: 'mine', needsMe: true });
+  expect(
+    rows
+      .filter((row) =>
+        evaluateFilterQuery(needsMeQuery, row, {
+          currentEmail,
+          agentEmail: tenantProfile.agent.email,
+        }),
+      )
+      .map((row) => row.key),
+  ).toEqual(['key:2']);
   expect(fetch).toHaveBeenCalledTimes(2);
 });

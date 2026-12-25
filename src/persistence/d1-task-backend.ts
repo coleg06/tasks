@@ -4,6 +4,7 @@ import {
   type ProjectDefaultView,
   type SprintState,
 } from '../../shared/agile';
+import { needsMeExcludedLabels, needsMeExcludedStatuses } from '../../shared/filter-query';
 import { localDate } from '../../shared/local-date';
 import { recurrenceSchema } from '../../shared/recurrence';
 import type {
@@ -37,7 +38,7 @@ import type {
   TaskWorkspaceBackend,
 } from '../core/contracts';
 import type { Env } from '../env';
-import { mcpTaskViews, type TaskView, taskViewFilter } from '../tasks/views';
+import { mcpTaskViews, mcpViewPageSize, type TaskView, taskViewFilter } from '../tasks/views';
 import { agileSchemaAvailable } from './agile-schema';
 import { participantAccess, participantsAvailable } from './task-participants';
 import {
@@ -211,7 +212,8 @@ type D1ProjectAssigneeRow = {
 };
 
 export type D1TaskApiListQuery = {
-  view: TaskView | 'mcp-union';
+  view: TaskView;
+  needsMe?: boolean;
   search: string;
   project: string;
   sort: string;
@@ -222,6 +224,8 @@ export type D1TaskApiListQuery = {
 };
 
 type D1TaskRowQuery = TaskListQuery & {
+  mcpOffset?: number;
+  needsMe?: boolean;
   view?: TaskView;
   today?: string | undefined;
   sort?: string;
@@ -286,7 +290,7 @@ export const D1_TASK_COLUMNS = `
   t.manual_sort_key,
   (SELECT COUNT(*) FROM tasks WHERE parent_task_id = t.id AND archived_at IS NULL) AS subtask_count,
   (SELECT COUNT(*) FROM tasks WHERE parent_task_id = t.id AND archived_at IS NULL AND status = 'done') AS completed_subtask_count,
-  (SELECT json_group_array(json_object('id',l.id,'name',l.name,'color',l.color,'owner',l.owner_user_id)) FROM task_labels tl JOIN labels l ON l.id=tl.label_id WHERE tl.task_id=t.id AND l.workspace_id=t.workspace_id) AS labels_json,
+  (SELECT json_group_array(json_object('id',l.id,'name',l.name,'slug',l.slug,'color',l.color,'owner',l.owner_user_id)) FROM task_labels tl JOIN labels l ON l.id=tl.label_id WHERE tl.task_id=t.id AND l.workspace_id=t.workspace_id) AS labels_json,
   t.id, t.task_key, t.seq, t.title, t.description, t.status, t.priority, t.effort,
   t.due_date, t.recurrence_json, t.recurrence_count, t.completed_at, t.archived_at, t.source_system, t.source_id,
   t.source_url, t.source_created_at, t.source_updated_at, t.version,
@@ -533,6 +537,7 @@ function principal(input: {
 }
 
 function taskRecord(row: D1TaskRow, userId?: number): TaskRecord {
+  const labels = visibleLabels(row, userId);
   const metadata = parseD1Json(row.source_metadata_json) as JsonObject;
   const taskTypes = Array.isArray(metadata.taskTypes)
     ? metadata.taskTypes.filter((value): value is string => typeof value === 'string')
@@ -556,7 +561,8 @@ function taskRecord(row: D1TaskRow, userId?: number): TaskRecord {
           aliases: [String(row.parent_seq)],
         }
       : null,
-    tags: visibleLabels(row, userId).map((l) => l.name),
+    tags: labels.map((label) => label.name),
+    labelSlugs: labels.map((label) => label.slug),
     reference: taskReference(row),
     revision: String(row.version),
     title: row.title,
@@ -977,33 +983,38 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
     };
   }
 
+  /** Keep the original ordered union, with a bounded page for each view in one batch. */
+  async listMcpTaskViews(query: D1TaskApiListQuery, context: TaskAccessContext, offset: number) {
+    const userId = await this.userId(context);
+    if (!userId) return [];
+    const [planning, attachments, agile] = await Promise.all([
+      taskPlanningAvailable(this.db),
+      taskAttachmentsAvailable(this.db),
+      agileSchemaAvailable(this.db),
+    ]);
+    const views = query.view === 'all' ? mcpTaskViews : [query.view];
+    const statements = views.flatMap((view) => {
+      const statement = this.taskRowsStatement(
+        { ...query, view, limit: mcpViewPageSize, mcpOffset: offset },
+        userId,
+        undefined,
+        planning,
+        attachments,
+        agile,
+      );
+      return statement ? [statement] : [];
+    });
+    if (!statements.length) return [];
+    const batches = await this.db.batch<D1TaskRow>(statements);
+    const project = projectKey(query.project);
+    return batches.map(({ results }) =>
+      results.map((row) => publicD1Task(projectTask(row, project), false, userId)),
+    );
+  }
+
   async listTasksForApi(query: D1TaskApiListQuery, context: TaskAccessContext) {
     const userId = await this.userId(context);
     if (!userId) return [];
-    // Keep the original per-view ordering and cap. Tool-level filters and the final
-    // limit run after the ordered union, so a single globally sorted LIMIT differs.
-    if (query.view === 'mcp-union') {
-      const [planning, attachments, agile] = await Promise.all([
-        taskPlanningAvailable(this.db),
-        taskAttachmentsAvailable(this.db),
-        agileSchemaAvailable(this.db),
-      ]);
-      const statements = mcpTaskViews.flatMap((view) => {
-        const statement = this.taskRowsStatement(
-          { ...query, view, limit: 500 },
-          userId,
-          undefined,
-          planning,
-          attachments,
-          agile,
-        );
-        return statement ? [statement] : [];
-      });
-      const batches = await this.db.batch<D1TaskRow>(statements);
-      return batches.flatMap(({ results }) =>
-        results.map((row) => publicD1Task(projectTask(row, query.project), false, userId)),
-      );
-    }
     let today: string | undefined;
     if (query.view === 'today' || query.view === 'upcoming') {
       const preference = await readUserTimezone(this.db, userId);
@@ -1293,6 +1304,21 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
       );
       values.push(tenantProfile.agent.email);
     }
+    // Apply the same exclusions as the browser before the legacy list cap.
+    if (query.view === 'mine' && query.needsMe) {
+      const labels = needsMeExcludedLabels.map(() => '?').join(',');
+      clauses.push(`t.status NOT IN (${needsMeExcludedStatuses.map(() => '?').join(',')})
+        AND NOT EXISTS (SELECT 1 FROM task_labels tl JOIN labels l ON l.id = tl.label_id
+          WHERE tl.task_id = t.id AND l.workspace_id = t.workspace_id
+            AND (l.owner_user_id IS NULL OR l.owner_user_id = ?)
+            AND (l.slug COLLATE NOCASE IN (${labels}) OR l.name COLLATE NOCASE IN (${labels})))`);
+      values.push(
+        ...needsMeExcludedStatuses,
+        userId,
+        ...needsMeExcludedLabels,
+        ...needsMeExcludedLabels,
+      );
+    }
     if (query.view) {
       const viewFilter = taskViewFilter(query.view, query.today);
       clauses.push(viewFilter.sql);
@@ -1510,6 +1536,7 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
         : calendar
           ? `t.due_date ASC, ${timeOrder} t.seq ASC, t.task_key ASC`
           : (selectedOrder ?? defaultOrder);
+    if (query.mcpOffset !== undefined) values.push(query.mcpOffset);
     return this.db
       .prepare(
         `SELECT ${d1TaskColumns(planning, attachments, agile)}${this.placements ? placementColumns : ''}
@@ -1519,8 +1546,8 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
            LEFT JOIN users u ON u.id = t.assignee_user_id
            JOIN users creator ON creator.id = t.created_by_user_id
            WHERE ${clauses.join(' AND ')}
-           ORDER BY ${rowOrder}
-           LIMIT ${queryLimit}`,
+           ORDER BY ${rowOrder}${query.mcpOffset === undefined ? '' : ', t.id'}
+           LIMIT ${queryLimit}${query.mcpOffset === undefined ? '' : ' OFFSET ?'}`,
       )
       .bind(...(this.placements ? [userId, userId, userId, userId] : []), ...values);
   }
@@ -1825,14 +1852,15 @@ export class D1TaskReadBackend implements D1TaskBackendReads, D1TaskWorkspaceBac
 function visibleLabels(
   row: D1TaskRow,
   user?: number,
-): Array<{ id: number; name: string; color: string | null }> {
+): Array<{ id: number; name: string; slug: string; color: string | null }> {
   const labels = JSON.parse(row.labels_json ?? '[]') as Array<{
     id: number;
     name: string;
+    slug: string;
     color: string | null;
     owner: number | null;
   }>;
   return labels
     .filter((l) => l.owner === null || l.owner === user)
-    .map(({ id, name, color }) => ({ id, name, color }));
+    .map(({ id, name, slug, color }) => ({ id, name, slug, color }));
 }
