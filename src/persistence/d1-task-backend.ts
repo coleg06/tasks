@@ -261,14 +261,24 @@ type D1TaskRowPage = {
 
 const D1_TASK_CURSOR_PREFIX = 'd1-task-cursor:v2:';
 
+const D1_METADATA_ASSIGNEE_NAME = `CASE
+  WHEN json_type(t.source_metadata_json, '$.assignees[0].name') = 'text'
+    THEN NULLIF(TRIM(json_extract(t.source_metadata_json, '$.assignees[0].name')), '')
+END`;
+
+const D1_METADATA_ASSIGNEE_EMAIL = `CASE
+  WHEN json_type(t.source_metadata_json, '$.assignees[0].email') = 'text'
+    THEN NULLIF(TRIM(json_extract(t.source_metadata_json, '$.assignees[0].email')), '')
+END`;
+
 const D1_EFFECTIVE_ASSIGNEE_NAME = `COALESCE(
   NULLIF(TRIM(u.first_name || ' ' || u.last_name), ''),
-  json_extract(t.source_metadata_json, '$.assignees[0].name')
+  ${D1_METADATA_ASSIGNEE_NAME}
 )`;
 
 const D1_EFFECTIVE_ASSIGNEE_EMAIL = `COALESCE(
   u.email,
-  json_extract(t.source_metadata_json, '$.assignees[0].email')
+  ${D1_METADATA_ASSIGNEE_EMAIL}
 )`;
 
 const D1_NORMALIZED_ASSIGNEE_EMAIL = `NULLIF(
@@ -427,6 +437,10 @@ function parseEpicJson(value: string | null | undefined): ParsedEpic | null {
 export function publicD1Task(row: D1TaskRow, includeContent = false, userId?: number) {
   const metadata = parseD1Json(row.source_metadata_json);
   const content = includeContent ? parseD1Json(row.source_content_json) : undefined;
+  const assigneeEmail =
+    typeof row.assignee_email === 'string' ? row.assignee_email.trim() || null : null;
+  const assigneeName =
+    (typeof row.assignee_name === 'string' && row.assignee_name.trim()) || assigneeEmail;
   const sprint = row.sprint_json === undefined ? undefined : parseSprintJson(row.sprint_json);
   const epic = row.epic_json === undefined ? undefined : parseEpicJson(row.epic_json);
   return {
@@ -483,7 +497,7 @@ export function publicD1Task(row: D1TaskRow, includeContent = false, userId?: nu
       : null,
     recurrenceCount: row.recurrence_count ?? 0,
     completedAt: row.completed_at,
-    assignee: row.assignee_name ? { name: row.assignee_name, email: row.assignee_email } : null,
+    assignee: assigneeName ? { name: assigneeName, email: assigneeEmail } : null,
     creator: {
       name: row.creator_name || row.creator_email,
       email: row.creator_email,

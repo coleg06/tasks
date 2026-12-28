@@ -864,6 +864,31 @@ export function describeRbacScenario(label: string, open: () => Promise<RbacBack
           await restore();
         }
       });
+      it('adds workspace membership when assigning roles to an active user who has not signed in yet', async () => {
+        const preCreated = await env.DB.prepare(
+          "INSERT INTO users (email, first_name, last_name, status) VALUES ('precreated-role@example.org', 'Pre', 'Created', 'active') RETURNING id",
+        ).first<{ id: number }>();
+        const disabledUser = await env.DB.prepare(
+          "INSERT INTO users (email, first_name, last_name, status) VALUES ('disabled-role@example.org', 'Dis', 'Abled', 'disabled') RETURNING id",
+        ).first<{ id: number }>();
+        const preId = Number(preCreated?.id);
+        const disabledId = Number(disabledUser?.id);
+        expect(
+          await all('SELECT 1 FROM workspace_members WHERE user_id IN (?, ?)', preId, disabledId),
+        ).toEqual([]);
+        const assign = await request(root, 'POST', '/api/admin/users/bulk', {
+          action: 'add_roles',
+          userIds: [preId, disabledId],
+          roles: ['member'],
+        });
+        expect(assign.status).toBe(200);
+        const memberships = await all<{ user_id: number; role: string }>(
+          'SELECT user_id, role FROM workspace_members WHERE user_id IN (?, ?)',
+          preId,
+          disabledId,
+        );
+        expect(memberships).toEqual([{ user_id: preId, role: 'member' }]);
+      });
     });
 
     describe('audit', () => {

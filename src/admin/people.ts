@@ -496,6 +496,19 @@ async function applyUserChange(
            SELECT u.value, r.value, ? FROM json_each(?) u CROSS JOIN json_each(?) r`,
         ).bind(identity.auditUserId, idsJson, rolesJson),
       );
+      if (chosen.length > 0) {
+        // Active users granted roles before their first sign-in also need workspace membership so
+        // workspace-scoped queries (event notifications, owner pickers, task participants) see them.
+        statements.push(
+          context.env.DB.prepare(
+            `INSERT OR IGNORE INTO workspace_members (workspace_id, user_id, role)
+             SELECT w.id, u.id, 'member'
+             FROM workspaces w
+             JOIN users u ON u.id IN (SELECT value FROM json_each(?))
+             WHERE w.workspace_key = ? AND u.status = 'active'`,
+          ).bind(idsJson, tenantProfile.workspaceKey),
+        );
+      }
     }
     if (action === 'remove_roles') {
       statements.push(

@@ -569,6 +569,90 @@ describe.runIf(tenantProfile.tasks.apiMode === 'legacy')('D1 task read backend',
     }
   });
 
+  it('shows a nameless assignee by email only to viewers of the task', async () => {
+    const fixture = seededBackend();
+    try {
+      fixture.database
+        .prepare("UPDATE users SET first_name = '', last_name = '   ' WHERE id = ?")
+        .run(fixture.reader.id);
+      const query = {
+        view: 'open' as const,
+        search: '',
+        project: '',
+        sort: '',
+        hideAgentTasks: false,
+      };
+      const reader = taskAccess(fixture.reader);
+      const expected = { name: fixture.reader.email, email: fixture.reader.email };
+      const tasks = await fixture.backend.listTasksForApi(query, reader);
+      expect(tasks.find((task) => task.key === 'TASK-PRIVATE')?.assignee).toEqual(expected);
+      expect(tasks.find((task) => task.key === 'TASK-OPEN-NUMBER')?.assignee).toBeNull();
+      const detail = await fixture.backend.getTaskForApi('TASK-PRIVATE', reader);
+      expect(detail?.task.assignee).toEqual(expected);
+
+      const limited = taskAccess(fixture.limited);
+      const visible = await fixture.backend.listTasksForApi(query, limited);
+      expect(visible.map((task) => task.key)).not.toContain('TASK-PRIVATE');
+      await expect(fixture.backend.getTaskForApi('TASK-PRIVATE', limited)).resolves.toBeNull();
+    } finally {
+      fixture.database.close();
+    }
+  });
+
+  it('prefers imported names and ignores blank assignee fields in API responses', async () => {
+    const fixture = seededBackend();
+    try {
+      const email = 'imported@example.org';
+      const cases = [
+        [
+          { name: 'Imported', email },
+          { name: 'Imported', email },
+        ],
+        [{ name: 'Name only' }, { name: 'Name only', email: null }],
+        [{ email }, { name: email, email }],
+        [
+          { name: '  ', email: ` ${email} ` },
+          { name: email, email },
+        ],
+        [{ name: '  ', email: '  ' }, null],
+        [{ name: 42, email: false }, null],
+        [{ email: {} }, null],
+        [
+          { name: ['foo'], email: 'a@example.com' },
+          { name: 'a@example.com', email: 'a@example.com' },
+        ],
+        [
+          { name: 'Name only', email: ['a@example.com'] },
+          { name: 'Name only', email: null },
+        ],
+      ] as const;
+      for (const [index, [assignee, expected]] of cases.entries()) {
+        const key = `TASK-IMPORT-${index}`;
+        fixture.addTask({
+          key,
+          seq: 201 + index,
+          title: 'Imported task',
+          status: 'in_progress',
+          metadata: { assignees: [assignee] },
+        });
+        const detail = await fixture.backend.getTaskForApi(key, taskAccess(fixture.reader));
+        expect(detail?.task.assignee).toEqual(expected);
+      }
+      const expectedUnassignedKeys = cases
+        .map(([, expected], index) => (expected === null ? `TASK-IMPORT-${index}` : null))
+        .filter((key): key is string => key !== null);
+      const unassigned = await fixture.backend.listTasks(
+        { search: 'Imported task', assignee: null },
+        taskAccess(fixture.reader),
+      );
+      expect(unassigned.tasks.map((task) => task.reference.native).sort()).toEqual(
+        expectedUnassignedKeys.sort(),
+      );
+    } finally {
+      fixture.database.close();
+    }
+  });
+
   it('round-trips metadata assignee references through assignee and exclusion filters', async () => {
     const fixture = seededBackend();
     try {

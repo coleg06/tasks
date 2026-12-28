@@ -533,6 +533,15 @@ export async function updateAdminUser(context: AppContext) {
       `UPDATE users SET email = ?, first_name = ?, last_name = ?, status = ?,
          updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`,
     ).bind(email, firstName, lastName, status, userId),
+    ...(status === 'active' &&
+    (hasTaskAccess || isManager || isEventManager || canApproveEvents || isPlatformAdmin)
+      ? [
+          context.env.DB.prepare(
+            `INSERT OR IGNORE INTO workspace_members (workspace_id, user_id, role)
+             SELECT id, ?, 'member' FROM workspaces WHERE workspace_key = ?`,
+          ).bind(userId, tenantProfile.workspaceKey),
+        ]
+      : []),
     ...(isPlatformAdmin && !roleHolds(PLATFORM_ADMIN_PERMISSION)
       ? [
           context.env.DB.prepare(

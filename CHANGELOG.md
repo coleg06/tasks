@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.20.1
+
+- Ensure assigning roles or granting access to an active user who has not signed in yet also adds their tenant workspace membership so workspace-scoped notifications, pickers, and per-task participants recognize them immediately.
+- Show each role's permission area badges (Tasks, Events, Platform, or All access) and a direct Manage roles link in the Admin → People drawer.
+
 ## 1.20.0
 
 - Page through MCP task lists and search results with offsets and total counts. Sort lists by update time, priority or due date.

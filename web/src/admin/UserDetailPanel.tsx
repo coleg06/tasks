@@ -19,6 +19,20 @@ function sourceLabel(source: PermissionSource) {
   return 'Platform admin';
 }
 
+const ROLE_AREA_LABELS: Record<string, string> = {
+  tasks: 'Tasks',
+  events: 'Events',
+  platform: 'Platform',
+};
+
+function roleAreas(role: AdminRole): string[] {
+  if (role.grantsAll) return ['All access'];
+  const areas = new Set(role.permissions.map((key) => key.split('.')[0] ?? 'other'));
+  return ['tasks', 'events', 'platform']
+    .filter((area) => areas.has(area))
+    .map((area) => ROLE_AREA_LABELS[area] ?? area);
+}
+
 function Detail({
   detail,
   roles,
@@ -188,6 +202,13 @@ function Detail({
                 />
                 <span>
                   <strong>{role.label}</strong>
+                  <span className="admin-perm-sources">
+                    {roleAreas(role).map((area) => (
+                      <span className="badge" key={area}>
+                        {area}
+                      </span>
+                    ))}
+                  </span>
                   <small>
                     {!role.assignable
                       ? 'You cannot change a role that gives access you do not hold.'
@@ -198,6 +219,15 @@ function Detail({
             );
           })}
         </div>
+        {currentIsPlatformAdmin ? (
+          <p className="admin-muted">
+            Need a role with Events permissions or custom access?{' '}
+            <Dialog.Close asChild>
+              <a href="#roles">Manage roles</a>
+            </Dialog.Close>
+            .
+          </p>
+        ) : null}
         {dirty && draft.length === 0 && heldKeys.length > 0 ? (
           <p className="form-message" role="status">
             This removes the person's last role. They keep only the individual grants they still
