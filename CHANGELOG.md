@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.21.1
+
+- Add searchable guides at `/docs` for using Tasks and connecting agents. The API reference and `/docs/api.json` reflect the routes on each site. Read individual guides as Markdown or use `/llms.txt` and `/llms-full.txt`.
+- Group List, Board and Calendar together, make task controls fit small screens and hide empty sidebar sections.
+- Refresh API keys, MCP tokens, calendar subscriptions, webhooks and app sessions. Keep revocation available when MCP is off and hide the unusable form.
+- Align MCP tokens, App sessions and Calendar & Webhooks with the other account menu actions and add their missing icons.
+
 ## 1.21.0
 
 - Self-hosted SQLite installations can opt into username and password sign-in and open registration. A new account starts with a private Personal project and no shared project or administrator access.

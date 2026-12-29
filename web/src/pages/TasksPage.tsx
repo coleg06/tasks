@@ -1,5 +1,17 @@
 import { useQuery } from '@tanstack/react-query';
-import { Command, EyeOff, Keyboard, ListTodo, Plus, Search, Settings, X } from 'lucide-react';
+import {
+  CalendarDays,
+  Columns3,
+  Command,
+  EyeOff,
+  Keyboard,
+  List,
+  ListTodo,
+  Plus,
+  Search,
+  Settings,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { evaluateFilterQuery, needsMeQuery, parseFilterQuery } from '../../../shared/filter-query';
 import { addLocalDays } from '../../../shared/local-date';
@@ -116,7 +128,9 @@ export function TasksPage() {
   const supportsAgileViews =
     tenantProfile.tasks.apiMode === 'legacy' &&
     Boolean(activeProject && activeProject.type !== 'personal');
+  const calendar = search.viewMode === 'calendar';
   const effectiveLayout: 'list' | 'board' | 'planning' | 'sprint' = (() => {
+    if (calendar) return 'list';
     const requested = search.layout;
     if (needsMe && requested !== 'board') return 'list';
     if (requested) {
@@ -488,8 +502,8 @@ export function TasksPage() {
             ] as const
           ).map(([tabKey, tabLabel]) => (
             <button
-              aria-pressed={effectiveLayout === tabKey}
-              className={`project-workspace-tab${effectiveLayout === tabKey ? ' is-active' : ''}`}
+              aria-pressed={!calendar && effectiveLayout === tabKey}
+              className={`project-workspace-tab${!calendar && effectiveLayout === tabKey ? ' is-active' : ''}`}
               key={tabKey}
               onClick={() => {
                 if (tabKey === 'list') {
@@ -512,6 +526,14 @@ export function TasksPage() {
               ) : null}
             </button>
           ))}
+          <button
+            type="button"
+            aria-pressed={calendar}
+            className={`project-workspace-tab${calendar ? ' is-active' : ''}`}
+            onClick={() => updateSearch({ layout: undefined, viewMode: 'calendar' })}
+          >
+            <CalendarDays size={15} aria-hidden="true" /> Calendar
+          </button>
         </nav>
       ) : null}
 
@@ -523,7 +545,7 @@ export function TasksPage() {
             <input
               id="task-search"
               onChange={(event) => setDraftQuery(event.target.value)}
-              placeholder="Search tasks and event projects…"
+              placeholder={canViewEvents ? 'Search tasks and events…' : 'Search tasks…'}
               type="search"
               value={draftQuery}
             />
@@ -554,80 +576,64 @@ export function TasksPage() {
               />
               {!supportsAgileViews ? (
                 <fieldset className="task-view-options" aria-label="View options">
-                  {(['list', 'board'] as const).map((layout) => (
+                  {(
+                    [
+                      ['list', 'List', List],
+                      ['board', 'Board', Columns3],
+                      ['calendar', 'Calendar', CalendarDays],
+                    ] as const
+                  ).map(([layout, label, Icon]) => (
                     <button
                       type="button"
                       key={layout}
-                      className="button-quiet"
-                      aria-pressed={effectiveLayout === layout}
+                      aria-pressed={
+                        layout === 'calendar' ? calendar : !calendar && effectiveLayout === layout
+                      }
                       onClick={() =>
-                        updateSearch({ layout: layout === 'list' ? undefined : layout })
+                        updateSearch({
+                          layout: layout === 'board' ? 'board' : undefined,
+                          viewMode: layout === 'calendar' ? 'calendar' : undefined,
+                        })
                       }
                     >
-                      {layout === 'list' ? 'List' : 'Board'}
+                      <Icon aria-hidden="true" />
+                      {label}
                     </button>
                   ))}
-                  <label>
-                    Group by{' '}
-                    <select
-                      aria-label="Group by"
-                      value={search.group ?? 'none'}
-                      onChange={(event) =>
-                        updateSearch({
-                          group:
-                            event.target.value === 'none'
-                              ? undefined
-                              : (event.target.value as TaskGrouping),
-                        })
-                      }
-                    >
-                      {taskGroups.map((group) => (
-                        <option key={group} value={group}>
-                          {group === 'none' &&
-                          (effectiveView === 'today' || effectiveView === 'upcoming')
-                            ? 'Agenda (default)'
-                            : group === 'none' && features.placements && search.project
-                              ? 'Sections (default)'
-                              : group === 'none' && effectiveLayout === 'board'
-                                ? 'Status (default)'
-                                : group === 'due'
-                                  ? 'Due date'
-                                  : group[0]?.toUpperCase() + group.slice(1)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
                 </fieldset>
-              ) : !isAgileWorkspaceView ? (
-                <fieldset className="task-view-options" aria-label="View options">
-                  <label>
-                    Group by{' '}
-                    <select
-                      aria-label="Group by"
-                      value={search.group ?? 'none'}
-                      onChange={(event) =>
-                        updateSearch({
-                          group:
-                            event.target.value === 'none'
-                              ? undefined
-                              : (event.target.value as TaskGrouping),
-                        })
-                      }
-                    >
-                      {taskGroups.map((group) => (
-                        <option key={group} value={group}>
-                          {group === 'none' && features.placements && search.project
+              ) : null}
+              {!calendar && !isAgileWorkspaceView ? (
+                <label className="task-group-control">
+                  Group by{' '}
+                  <select
+                    aria-label="Group by"
+                    value={search.group ?? 'none'}
+                    onChange={(event) =>
+                      updateSearch({
+                        group:
+                          event.target.value === 'none'
+                            ? undefined
+                            : (event.target.value as TaskGrouping),
+                      })
+                    }
+                  >
+                    {taskGroups.map((group) => (
+                      <option key={group} value={group}>
+                        {group === 'none' &&
+                        !supportsAgileViews &&
+                        (effectiveView === 'today' || effectiveView === 'upcoming')
+                          ? 'Agenda (default)'
+                          : group === 'none' && features.placements && search.project
                             ? 'Sections (default)'
                             : group === 'none' && effectiveLayout === 'board'
                               ? 'Status (default)'
                               : group === 'due'
                                 ? 'Due date'
                                 : group[0]?.toUpperCase() + group.slice(1)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </fieldset>
+                      </option>
+                    ))}
+                  </select>
+                </label>
               ) : null}
               <TaskSortMenu
                 onChange={(sort) =>
@@ -655,13 +661,15 @@ export function TasksPage() {
         tenantProfile.agent.enabled &&
         tenantProfile.capabilities.hideAgentTasks ? (
           <button
+            aria-label="Hide Agent tasks"
+            title="Hide Agent tasks"
             aria-pressed={hideAgentTasks}
             className={`button-quiet tasks-agent-toggle${hideAgentTasks ? ' is-active' : ''}`}
             onClick={() => updateSearch({ hideAgent: search.hideAgent === '1' ? undefined : '1' })}
             type="button"
           >
             <EyeOff aria-hidden="true" />
-            Hide Agent tasks
+            <span>Hide Agent tasks</span>
           </button>
         ) : null}
 
@@ -697,15 +705,6 @@ export function TasksPage() {
         ) : null}
       </div>
 
-      <button
-        type="button"
-        className="button-quiet"
-        onClick={() =>
-          updateSearch({ viewMode: search.viewMode === 'calendar' ? undefined : 'calendar' })
-        }
-      >
-        {search.viewMode === 'calendar' ? 'List view' : 'Calendar view'}
-      </button>
       {patch.isError && <p role="alert">Could not update task. Please try again.</p>}
       <section className="tasks-list">
         {effectiveView === 'today' && overdue.length > 0 ? (
@@ -869,7 +868,11 @@ export function TasksPage() {
             <span>
               {total === 0 && !hasFilters
                 ? canViewTasks
-                  ? 'Press c to add one.'
+                  ? composerProject
+                    ? effectiveView === 'open' && tenantProfile.tasks.apiMode === 'legacy'
+                      ? 'New tasks start in Backlog. In-progress and blocked tasks appear here.'
+                      : 'Create a task or press C to get started.'
+                    : 'Tasks will appear here when they match this view.'
                   : 'Assigned event-project tasks will appear here.'
                 : 'Try clearing a filter or broadening your search.'}
             </span>
@@ -877,6 +880,18 @@ export function TasksPage() {
               {hasFilters ? (
                 <button className="button-quiet" onClick={() => clearAllFilters()} type="button">
                   Clear filters
+                </button>
+              ) : null}
+              {total === 0 &&
+              !hasFilters &&
+              effectiveView === 'open' &&
+              tenantProfile.tasks.apiMode === 'legacy' ? (
+                <button
+                  className="button-quiet"
+                  type="button"
+                  onClick={() => updateSearch({ view: 'backlog' })}
+                >
+                  Open Backlog
                 </button>
               ) : null}
               {composerProject ? (

@@ -1,4 +1,4 @@
-import { Eye, EyeOff, LogIn, UserPlus } from 'lucide-react';
+import { BookOpen, Eye, EyeOff, LogIn, UserPlus } from 'lucide-react';
 import { useState } from 'react';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import { ApiError, request } from '../api/client';
@@ -124,6 +124,10 @@ export function LocalSignIn({ allowSignup }: { allowSignup: boolean }) {
             {signup ? 'Already have an account? Sign in' : 'Create an account'}
           </button>
         ) : null}
+        <a href="/docs" className="account-guide" target="_blank" rel="noopener noreferrer">
+          <BookOpen size={16} aria-hidden="true" />
+          Tasks documentation
+        </a>
       </div>
     </main>
   );

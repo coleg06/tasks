@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { useState } from 'react';
 import type { TaskSummary } from '../api/types';
 import './calendar.css';
@@ -50,8 +51,14 @@ export function TaskCalendar({
   return (
     <section aria-label="Task calendar" className="task-calendar">
       <div className="calendar-toolbar">
-        <button type="button" onClick={() => move(-1)}>
-          Previous month
+        <button
+          className="button-quiet"
+          type="button"
+          aria-label="Previous month"
+          title="Previous month"
+          onClick={() => move(-1)}
+        >
+          <ChevronLeft aria-hidden="true" />
         </button>
         <input
           aria-label="Week starting"
@@ -59,11 +66,17 @@ export function TaskCalendar({
           value={start}
           onChange={(e) => e.target.value && setStart(e.target.value)}
         />
-        <button type="button" onClick={() => setStart(today)}>
+        <button className="button-quiet" type="button" onClick={() => setStart(today)}>
           Today
         </button>
-        <button type="button" onClick={() => move(1)}>
-          Next month
+        <button
+          className="button-quiet"
+          type="button"
+          aria-label="Next month"
+          title="Next month"
+          onClick={() => move(1)}
+        >
+          <ChevronRight aria-hidden="true" />
         </button>
       </div>
       {overdue.length > 0 && (
@@ -76,6 +89,7 @@ export function TaskCalendar({
         {days.map((day) => (
           <section
             className="calendar-day"
+            aria-current={day === today ? 'date' : undefined}
             key={day}
             aria-label={day}
             onDragOver={(e) => e.preventDefault()}
@@ -96,10 +110,11 @@ export function TaskCalendar({
               </time>
               <button
                 type="button"
+                className="icon-button"
                 aria-label={`Create task due ${day}`}
                 onClick={() => onCreate(day)}
               >
-                +
+                <Plus aria-hidden="true" />
               </button>
             </header>
             {tasks.filter((t) => t.dueDate === day).map(card)}

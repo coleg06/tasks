@@ -4,6 +4,7 @@ import {
   Archive,
   ArrowLeft,
   BarChart3,
+  BookOpen,
   CalendarDays,
   CheckCircle2,
   ChevronsUpDown,
@@ -13,6 +14,8 @@ import {
   ListTodo,
   LockKeyhole,
   LogOut,
+  MonitorSmartphone,
+  Plug,
   Plus,
   Settings,
   SlidersHorizontal,
@@ -97,8 +100,6 @@ export function Sidebar({
     canViewTasks && tenantProfile.tasks.apiMode === 'legacy' && !bootstrap.data?.impersonation;
   const canAdminister = canManage && tenantProfile.tasks.userAdministration;
   const hasPreferences = tenantProfile.tasks.accountPreferences && (canViewTasks || canViewEvents);
-  // A divider separates Sign out from other items; alone in the menu it separates nothing.
-  const hasAccountLinks = canAdminister || hasPreferences || tenantProfile.capabilities.portal;
   const canViewAnalytics =
     features.workflowAnalytics &&
     (bootstrap.data?.permissions.some((permission) =>
@@ -129,6 +130,8 @@ export function Sidebar({
   const closeMobile = () => onMobileClose?.();
 
   const savedFilters = useSavedFilters();
+  const favoriteProjects = projects.data?.filter((project) => project.isFavorite) ?? [];
+  const favoriteFilters = savedFilters.data?.filter((filter) => filter.isFavorite) ?? [];
   return (
     <aside className={`tasks-sidebar${mobileOpen ? ' is-mobile-open' : ''}`}>
       <div
@@ -157,43 +160,39 @@ export function Sidebar({
             <Plus aria-hidden="true" /> Quick add <kbd>q</kbd>
           </button>
         ) : null}
-        {showTaskWorkspace ? (
+        {showTaskWorkspace && (favoriteProjects.length > 0 || favoriteFilters.length > 0) ? (
           <details className="tasks-projects" open>
             <summary className="tasks-projects-heading">Favorites</summary>
-            {(projects.data ?? [])
-              .filter((p) => p.isFavorite)
-              .map((p) => (
-                <Link
-                  key={p.key}
-                  to="/"
-                  search={mergeSearch({ project: p.key, filter: undefined, task: undefined })}
-                >
-                  <ProjectIcon project={p} />
-                  {p.name}
-                </Link>
-              ))}
-            {(savedFilters.data ?? [])
-              .filter((f) => f.isFavorite)
-              .map((f) => (
-                <Link
-                  key={f.key}
-                  to="/"
-                  search={mergeSearch({
-                    view: 'all',
-                    project: undefined,
-                    filter: f.key,
-                    label: undefined,
-                    task: undefined,
-                  })}
-                >
-                  ★ {f.name}
-                </Link>
-              ))}
+            {favoriteProjects.map((p) => (
+              <Link
+                key={p.key}
+                to="/"
+                search={mergeSearch({ project: p.key, filter: undefined, task: undefined })}
+              >
+                <ProjectIcon project={p} />
+                {p.name}
+              </Link>
+            ))}
+            {favoriteFilters.map((f) => (
+              <Link
+                key={f.key}
+                to="/"
+                search={mergeSearch({
+                  view: 'all',
+                  project: undefined,
+                  filter: f.key,
+                  label: undefined,
+                  task: undefined,
+                })}
+              >
+                ★ {f.name}
+              </Link>
+            ))}
           </details>
         ) : null}
         {showTaskWorkspace ? (
           <nav className="tasks-nav" aria-label="Task views">
-            <DueReminders />
+            {tenantProfile.tasks.apiMode === 'legacy' ? <DueReminders /> : null}
             {canViewTasks && (
               <Link
                 className={onTasks && search.needsMe ? 'is-active' : ''}
@@ -371,12 +370,18 @@ export function Sidebar({
               ) : null}
               {canManageTokens && tenantProfile.agent.enabled ? (
                 <DropdownMenu.Item className="menu-item" onSelect={() => setTokenDialog('mcp')}>
-                  MCP tokens
+                  <span className="menu-item-icon">
+                    <Plug aria-hidden="true" />
+                  </span>
+                  <span className="menu-item-label">MCP tokens</span>
                 </DropdownMenu.Item>
               ) : null}
               {canManageTokens ? (
                 <DropdownMenu.Item className="menu-item" onSelect={() => setNativeOpen(true)}>
-                  App sessions
+                  <span className="menu-item-icon">
+                    <MonitorSmartphone aria-hidden="true" />
+                  </span>
+                  <span className="menu-item-label">App sessions</span>
                 </DropdownMenu.Item>
               ) : null}
               {canViewTasks ? (
@@ -389,7 +394,10 @@ export function Sidebar({
               ) : null}
               {canViewTasks ? (
                 <DropdownMenu.Item className="menu-item" onSelect={() => setIntegrationsOpen(true)}>
-                  Calendar &amp; Webhooks
+                  <span className="menu-item-icon">
+                    <CalendarDays aria-hidden="true" />
+                  </span>
+                  <span className="menu-item-label">Calendar &amp; Webhooks</span>
                 </DropdownMenu.Item>
               ) : null}
               {hasPreferences ? (
@@ -410,7 +418,15 @@ export function Sidebar({
                   </a>
                 </DropdownMenu.Item>
               ) : null}
-              {hasAccountLinks ? <DropdownMenu.Separator className="menu-separator" /> : null}
+              <DropdownMenu.Separator className="menu-separator" />
+              <DropdownMenu.Item asChild className="menu-item">
+                <a href="/docs" target="_blank" rel="noopener noreferrer">
+                  <span className="menu-item-icon">
+                    <BookOpen aria-hidden="true" />
+                  </span>
+                  <span className="menu-item-label">Documentation</span>
+                </a>
+              </DropdownMenu.Item>
               <DropdownMenu.Item
                 className="menu-item"
                 onSelect={() => {
@@ -461,7 +477,7 @@ export function Sidebar({
         open={productivityOpen}
         onOpenChange={setProductivityOpen}
       />
-      <IntegrationsDialog open={integrationsOpen} onOpenChange={setIntegrationsOpen} />
+      {integrationsOpen ? <IntegrationsDialog open onOpenChange={setIntegrationsOpen} /> : null}
       <TaskPreferencesDialog
         onOpenChange={setPreferencesOpen}
         open={preferencesOpen}

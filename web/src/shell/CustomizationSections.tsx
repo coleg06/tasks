@@ -55,14 +55,14 @@ export function CustomizationSections() {
   return (
     <>
       <details className="tasks-projects" open>
-        <summary>
+        <summary className="tasks-projects-heading">
           Labels{' '}
           <button type="button" aria-label="Create label" onClick={() => edit('label', null)}>
             +
           </button>
         </summary>
         {labels.data?.map((l) => (
-          <div key={l.id}>
+          <div className="sidebar-saved-item" key={l.id}>
             <Link
               to="/"
               search={mergeSearch({
@@ -85,7 +85,7 @@ export function CustomizationSections() {
         ))}
       </details>
       <details className="tasks-projects" open>
-        <summary>
+        <summary className="tasks-projects-heading">
           Saved Filters{' '}
           <button
             type="button"
@@ -96,7 +96,7 @@ export function CustomizationSections() {
           </button>
         </summary>
         {filters.data?.map((f) => (
-          <div key={f.key}>
+          <div className="sidebar-saved-item" key={f.key}>
             <Link
               to="/"
               search={mergeSearch({
@@ -122,7 +122,7 @@ export function CustomizationSections() {
       </details>
       {bootstrap.data?.permissions.includes('tasks.manage') && archived.data?.length ? (
         <details className="tasks-projects">
-          <summary>Archived projects</summary>
+          <summary className="tasks-projects-heading">Archived projects</summary>
           {archived.data.map((p) => (
             <div key={p.key}>
               {p.name}{' '}

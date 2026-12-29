@@ -193,7 +193,7 @@ input[type="date"]::-webkit-datetime-edit {
   scrollbar-color: transparent transparent;
   scrollbar-width: thin;
   padding-bottom: var(--space-3);
-  gap: var(--space-5);
+  gap: var(--space-4);
 }
 
 .tasks-sidebar-top::-webkit-scrollbar {
@@ -235,7 +235,7 @@ input[type="date"]::-webkit-datetime-edit {
 
 .mobile-shell-bar,
 .mobile-nav-backdrop,
-.mobile-nav-close {
+.tasks-brand-row .mobile-nav-close {
   display: none;
 }
 
@@ -508,33 +508,27 @@ input[type="date"]::-webkit-datetime-edit {
 }
 
 .tasks-query-group {
-  display: inline-flex;
-  height: 34px;
-  flex: none;
-  align-items: stretch;
-  overflow: hidden;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--bg-raised);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--shadow) 35%, transparent);
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
-}
-
-.tasks-query-group:focus-within {
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-subtle) 75%, transparent);
+  display: contents;
 }
 
 .tasks-search {
   display: flex;
-  width: 250px;
+  flex: 1 1 172px;
+  max-width: 300px;
   min-width: 0;
+  height: 34px;
   align-items: center;
-  padding: 0 var(--space-2);
-  background: transparent;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
   gap: var(--space-2);
+  border-radius: 7px;
+  font-size: var(--text-sm);
+}
+
+.tasks-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-subtle);
 }
 
 .tasks-search svg {
@@ -545,6 +539,7 @@ input[type="date"]::-webkit-datetime-edit {
 }
 
 .tasks-search input {
+  min-width: 0;
   width: 100%;
   height: 28px;
   border: 0;
@@ -964,7 +959,7 @@ input[type="date"]::-webkit-datetime-edit {
 
 .tasks-empty {
   display: grid;
-  padding: var(--space-6) var(--space-4);
+  padding: clamp(36px, 11vh, 118px) var(--space-4) var(--space-6);
   gap: var(--space-2);
   justify-items: center;
   text-align: center;
@@ -978,14 +973,30 @@ input[type="date"]::-webkit-datetime-edit {
   gap: var(--space-2);
 }
 
-.tasks-empty svg {
-  width: 22px;
-  height: 22px;
-  color: var(--text-subtle);
+.tasks-empty > svg {
+  width: 52px;
+  height: 52px;
+  padding: 13px;
+  border-radius: 16px;
+  color: var(--accent);
+  background: var(--accent-subtle);
+  margin-bottom: 6px;
+}
+
+.tasks-empty strong {
+  font-size: 18px;
+  letter-spacing: -0.02em;
 }
 
 .tasks-empty span {
-  color: var(--text-subtle);
+  max-width: 38ch;
+  text-wrap: pretty;
+  color: var(--text-muted);
+}
+
+.tasks-empty-actions button {
+  height: 34px;
+  border-radius: 7px;
 }
 
 /* ── Status, priority, avatar ───────────────────────────────────────────── */
@@ -1167,12 +1178,11 @@ input[type="date"]::-webkit-datetime-edit {
 
 .tasks-filter-button {
   display: inline-flex;
-  height: 32px;
+  height: 34px;
   align-items: center;
   padding: 0 10px;
-  border: 0;
-  border-left: 1px solid var(--border);
-  border-radius: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -1196,7 +1206,10 @@ input[type="date"]::-webkit-datetime-edit {
   color: var(--accent);
 }
 
-.tasks-agent-toggle {
+.tasks-agent-toggle,
+.tasks-list-toolbar .tasks-filter-button {
+  border-radius: 7px;
+  font-size: var(--text-sm);
   height: 34px;
 }
 
@@ -1304,8 +1317,22 @@ input[type="date"]::-webkit-datetime-edit {
   font-variant-numeric: tabular-nums;
 }
 
+.menu.account-menu {
+  max-height: min(var(--radix-dropdown-menu-content-available-height), calc(100dvh - 16px));
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 10px;
+  box-shadow: 0 10px 32px var(--shadow);
+}
+
+.account-menu .menu-item-icon {
+  color: var(--text-muted);
+}
+
 .account-menu .menu-item {
-  min-height: 34px;
+  min-height: 36px;
+  gap: 10px;
+  border-radius: var(--radius);
   color: var(--text);
   text-decoration: none;
 }
@@ -2349,26 +2376,6 @@ tr:first-child > .preferences-cell {
 
 .form-message.is-error {
   color: var(--danger);
-}
-
-.modal.personal-tokens {
-  max-height: calc(100dvh - 32px);
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-}
-
-.personal-tokens summary {
-  cursor: pointer;
-  color: var(--accent);
-}
-
-.personal-tokens code {
-  display: block;
-  margin: var(--space-1) 0;
-  padding: var(--space-2);
-  background: var(--bg-subtle);
-  border-radius: var(--radius-sm);
-  user-select: all;
 }
 
 .member-list {
@@ -4147,7 +4154,7 @@ tr:first-child > .preferences-cell {
   }
 
   .mobile-nav-trigger,
-  .mobile-nav-close {
+  .tasks-brand-row .mobile-nav-close {
     display: grid;
     width: 32px;
     height: 32px;
@@ -4220,18 +4227,23 @@ tr:first-child > .preferences-cell {
   }
 
   .tasks-topbar-actions {
-    width: 100%;
+    max-width: 100%;
+    flex-wrap: wrap;
   }
 
-  .tasks-query-group {
-    min-width: min(100%, 280px);
-    flex: 1;
+  .tasks-topbar-actions .tasks-palette-trigger {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .tasks-palette-trigger span {
+    display: none;
   }
 
   .tasks-search {
-    width: auto;
-    min-width: 0;
-    flex: 1;
+    max-width: none;
+    flex-basis: min(100% - 96px, 230px);
   }
 
   .filter-chips {
@@ -6860,30 +6872,86 @@ tr:first-child > .preferences-cell {
 
 /* Task view options and Kanban share the existing surface and control tokens. */
 .task-view-options {
+  display: inline-flex;
+  min-width: 0;
   margin: 0;
-  padding: 0;
-  border: 0;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  gap: 2px;
 }
+
+.task-view-options button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 9px;
+  border-radius: 5px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.task-view-options button svg {
+  width: 14px;
+  height: 14px;
+}
+
+.task-view-options button:hover {
+  background: var(--bg-hover);
+}
+
 .portable-sprint-summary {
   max-width: min(40ch, 75vw);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 .task-view-options button[aria-pressed="true"] {
-  background: var(--bg-active);
-  color: var(--text);
+  color: var(--accent);
+  background: var(--bg-raised);
+  box-shadow: 0 1px 4px var(--shadow);
+  font-weight: 600;
 }
-.task-view-options label {
+
+@media (max-width: 480px) {
+  .tasks-agent-toggle:has(svg) {
+    width: 34px;
+    justify-content: center;
+    padding: 0;
+  }
+  .tasks-agent-toggle:has(svg) span {
+    display: none;
+  }
+  .task-view-options {
+    width: 100%;
+  }
+  .task-view-options button {
+    flex: 1;
+    padding-inline: 4px;
+  }
+  .tasks-list-toolbar {
+    max-height: 36dvh;
+    overflow-y: auto;
+  }
+}
+
+.task-group-control {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
 }
-.task-view-options select,
+
+.task-group-control select {
+  height: 34px;
+}
+
+.task-group-control select,
 .board-card-actions select {
   max-width: 140px;
   padding: 5px;
@@ -7050,9 +7118,14 @@ tr:first-child > .preferences-cell {
   align-items: center;
   gap: var(--space-2);
   width: 100%;
-  margin-block: var(--space-3);
+  height: 34px;
+  border-radius: 7px;
 }
 .sidebar-quick-add kbd {
+  font-size: 12px;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  padding: 0 5px;
+  border-radius: 4px;
   margin-left: auto;
 }
 .quick-add-properties {
@@ -7206,6 +7279,27 @@ tr:first-child > .preferences-cell {
   padding: 0 0.45rem;
   margin-left: 0.4rem;
   white-space: nowrap;
+}
+.sidebar-saved-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.sidebar-saved-item a {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sidebar-saved-item button {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  padding: 4px;
+  cursor: pointer;
+}
+.sidebar-saved-item button:hover {
+  color: var(--accent);
+  text-decoration: underline;
 }
 .tasks-projects summary {
   cursor: pointer;
@@ -7375,6 +7469,10 @@ tr:first-child > .preferences-cell {
 }
 
 .due-reminders summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
   cursor: pointer;
 }
 

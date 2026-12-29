@@ -11,6 +11,13 @@ and R2, or as one Node process with a SQLite file and a directory of uploads. MI
 It is for a team of up to a few dozen people who want a tracker they host and can read end to end:
 one process, one database file, no queue, no cache, no external service you did not choose.
 
+## Built-in documentation
+
+Open `/docs` on your Tasks site or select **Documentation** in the account menu.
+Search for a workflow or an API path. The API reference lists routes for this installation.
+Agents can read `/llms.txt` for the index, `/llms-full.txt` for all guides, or `/docs/api.json`
+for the release version and supported HTTP endpoints. Site access rules still apply.
+
 ## What you get
 
 - **Tasks and projects.** Status (`backlog`, `not_started`, `in_progress`, `blocked`, `done`),

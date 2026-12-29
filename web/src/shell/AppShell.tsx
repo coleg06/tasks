@@ -1,4 +1,4 @@
-import { LogIn, Menu } from 'lucide-react';
+import { BookOpen, LogIn, Menu } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import { ApiError } from '../api/client';
@@ -92,6 +92,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           <a href="/" target="_blank" rel="noopener noreferrer">
             Open in new tab
           </a>
+          <a className="account-guide" href="/docs" target="_blank" rel="noopener noreferrer">
+            <BookOpen size={16} aria-hidden="true" /> Tasks documentation
+          </a>
         </div>
       </div>
     );
@@ -125,6 +128,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           >
             <LogIn aria-hidden="true" />
             Continue with {tenantProfile.identity.providerLabel}
+          </a>
+          <a className="account-guide" href="/docs" target="_blank" rel="noopener noreferrer">
+            <BookOpen size={16} aria-hidden="true" /> Tasks documentation
           </a>
         </div>
       </div>

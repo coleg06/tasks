@@ -6,6 +6,7 @@ export function Modal({
   children,
   className,
   description,
+  icon,
   onOpenChange,
   onOpenAutoFocus,
   onEscapeKeyDown,
@@ -15,6 +16,7 @@ export function Modal({
   children: ReactNode;
   className?: string;
   description?: string;
+  icon?: ReactNode;
   onOpenChange: (open: boolean) => void;
   onOpenAutoFocus?: (event: Event) => void;
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
@@ -31,7 +33,14 @@ export function Modal({
           className={`modal${className ? ` ${className}` : ''}`}
         >
           <div className="modal-heading">
-            <Dialog.Title>{title}</Dialog.Title>
+            <Dialog.Title>
+              {icon ? (
+                <span className="modal-title-icon" aria-hidden="true">
+                  {icon}
+                </span>
+              ) : null}
+              {title}
+            </Dialog.Title>
             <Dialog.Close aria-label="Close" className="icon-button" type="button">
               <X />
             </Dialog.Close>

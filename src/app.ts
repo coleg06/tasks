@@ -65,6 +65,7 @@ import {
   verifyOAuthState,
   verifySession,
 } from './auth/session';
+import { registerDocumentation } from './documentation';
 import type { Env } from './env';
 import {
   convertResponsibilityWorkflow,
@@ -486,6 +487,8 @@ app.onError(async (error, context) => {
   await logUnhandledError(error, context.req.raw, context.env, context.get('requestId'));
   return context.json({ error: 'internal_error' }, 500);
 });
+
+registerDocumentation(app);
 
 app.get('/healthz', (context) =>
   context.json({

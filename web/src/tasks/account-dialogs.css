@@ -1,0 +1,284 @@
+.modal.account-dialog {
+  width: min(504px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: clamp(16px, 4vw, 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+
+.account-dialog .modal-heading {
+  margin-bottom: 8px;
+}
+
+.account-dialog .modal-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 650;
+  font-size: 19px;
+  letter-spacing: -0.02em;
+}
+
+.modal-title-icon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.modal-title-icon svg {
+  width: 19px;
+  height: 19px;
+}
+
+.account-dialog .modal-heading .icon-button {
+  width: 32px;
+  height: 32px;
+}
+
+.account-dialog .modal-description {
+  margin-bottom: 20px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.account-dialog .stack-form {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.account-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.account-dialog .stack-form label {
+  gap: 6px;
+  color: var(--text);
+  font-weight: 550;
+}
+
+.account-dialog .stack-form :is(input:not([type="checkbox"]), select, textarea) {
+  min-width: 0;
+  width: 100%;
+  min-height: 38px;
+  padding-inline: 10px;
+  border-color: var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg);
+  font-size: var(--text-base);
+  font-weight: 400;
+}
+
+.account-dialog .stack-form :is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.account-dialog :is(.button-primary, .button-quiet) {
+  justify-content: center;
+  min-height: 36px;
+  border-radius: 7px;
+  font-size: var(--text-sm);
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.account-dialog .button-primary:disabled {
+  opacity: 1;
+  background: var(--bg-active);
+  color: var(--text-muted);
+}
+
+.account-actions,
+.account-list li,
+.account-setup summary,
+.account-guide,
+.account-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.account-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.account-dialog .stack-form .account-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+
+.account-dialog .stack-form input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+}
+
+.account-hint {
+  margin-right: auto;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.account-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: var(--bg-subtle);
+  padding: 14px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+.account-notice svg {
+  flex-shrink: 0;
+  color: var(--accent);
+  margin-top: 1px;
+}
+
+.account-notice strong {
+  display: block;
+  color: var(--text);
+  margin-bottom: 3px;
+}
+
+.account-notice.is-error {
+  background: var(--danger-subtle);
+  color: var(--danger);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.account-secret {
+  padding: 14px;
+  background: var(--success-subtle);
+  border-radius: 8px;
+  margin-bottom: 16px;
+}
+
+.account-section {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.account-section h3,
+.account-setup summary {
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.account-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.account-section h3 svg {
+  color: var(--accent);
+}
+
+.account-dialog .account-calendar-link {
+  width: 100%;
+  text-decoration: none;
+}
+
+.account-section p,
+.account-list small {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  margin-block: 6px 12px;
+}
+
+.account-list li {
+  justify-content: space-between;
+  padding-block: 10px;
+}
+
+.account-list li + li {
+  border-top: 1px solid var(--border);
+}
+
+.account-list li > span {
+  min-width: 0;
+}
+
+.account-list small {
+  margin: 3px 0 0;
+  font-size: var(--text-xs);
+}
+
+.account-setup summary {
+  justify-content: space-between;
+  cursor: pointer;
+  list-style: none;
+}
+
+.account-setup summary::-webkit-details-marker {
+  display: none;
+}
+
+.account-setup[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.account-setup p {
+  margin: 12px 0 6px;
+}
+
+.account-setup code {
+  display: block;
+  margin: 4px 0;
+  padding: 10px;
+  background: var(--bg-subtle);
+  border-radius: 6px;
+  font-size: var(--text-xs);
+  user-select: all;
+}
+
+.account-guide {
+  width: fit-content;
+  color: var(--accent);
+  margin-top: 16px;
+  font-size: var(--text-sm);
+  font-weight: 550;
+}
+
+.account-guide:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 480px) {
+  .account-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .account-dialog .stack-form :is(input:not([type="checkbox"]), select, textarea) {
+    font-size: 16px;
+    min-height: 42px;
+  }
+
+  .account-dialog :is(.button-primary, .button-quiet) {
+    min-height: 40px;
+  }
+}
+
+.tasks-signin .account-guide {
+  margin: 8px auto 0;
+  color: var(--text-muted);
+}

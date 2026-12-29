@@ -102,3 +102,57 @@ it.each(['api', 'mcp'] as const)(
     }
   },
 );
+
+it('shows a single unavailable message and still allows revocation without offering a form', async () => {
+  const token = {
+    id: 'old',
+    name: 'Old client',
+    scope: 'read',
+    expires_at: 9999999999,
+    revoked_at: null,
+  };
+  const request = vi.fn(async () =>
+    Response.json({ usable: false, tokens: [token], endpoint: '/mcp' }),
+  );
+  vi.stubGlobal('fetch', request);
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  try {
+    await act(async () =>
+      root.render(createElement(PersonalTokensDialog, { kind: 'mcp', onOpenChange: vi.fn() })),
+    );
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(dialog?.querySelector('[role="status"]')?.textContent).toContain('MCP is unavailable');
+    expect(dialog?.querySelector('form,details,textarea')).toBeNull();
+    expect(dialog?.querySelector('.account-list button')?.textContent).toBe('Revoke');
+    expect(dialog?.querySelector('a[href="/docs/mcp"]')).not.toBeNull();
+    expect(dialog?.querySelector('.modal-title-icon svg')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('retries a failed list request before exposing key creation', async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
+    .mockResolvedValueOnce(
+      Response.json({ usable: true, tokens: [], endpoint: '/api/personal/v1/tasks' }),
+    );
+  vi.stubGlobal('fetch', fetch);
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  try {
+    await act(async () =>
+      root.render(createElement(PersonalTokensDialog, { kind: 'api', onOpenChange: vi.fn() })),
+    );
+    expect(document.querySelector('form')).toBeNull();
+    const retry = document.querySelector<HTMLButtonElement>('[role="alert"] button');
+    expect(retry?.textContent).toBe('Try again');
+    await act(async () => retry?.click());
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(document.querySelector('form')).not.toBeNull();
+    expect(document.querySelector('a[href="/docs/api"]')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

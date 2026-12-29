@@ -4,8 +4,21 @@
 .calendar-toolbar {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  align-items: center;
+  gap: 6px;
   margin-bottom: 16px;
+}
+.calendar-toolbar .button-quiet,
+.calendar-toolbar input {
+  height: 36px;
+  border-radius: 7px;
+  padding: 0 9px;
+  font-size: var(--text-sm);
+}
+.calendar-toolbar input {
+  border: 1px solid var(--border);
+  background: var(--bg-raised);
+  color: var(--text);
 }
 .calendar-week {
   display: grid;
@@ -15,11 +28,20 @@
 }
 .calendar-day {
   min-height: 260px;
-  border: 1px solid var(--border, #ddd);
+  border: 1px solid var(--border);
+  background: var(--bg-raised);
   border-radius: 8px;
   padding: 8px;
 }
+.calendar-day[aria-current="date"] {
+  border-color: var(--accent-border);
+  background: var(--accent-subtle);
+}
 .calendar-day header {
+  align-items: center;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
   display: flex;
   justify-content: space-between;
   gap: 8px;
@@ -31,23 +53,15 @@
   text-align: left;
   padding: 8px;
   margin-bottom: 6px;
-  border: 1px solid var(--border, #ddd);
+  border: 1px solid var(--border);
+  background: var(--bg-raised);
   border-radius: 6px;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 .calendar-overdue {
-  border-left: 3px solid #c44;
+  border-left: 3px solid var(--danger);
+  background: var(--danger-subtle);
   padding: 12px;
   margin-bottom: 16px;
-}
-.integrations-form {
-  display: grid;
-  gap: 12px;
-  margin-block: 16px;
-}
-.integration-row {
-  padding: 12px 0;
-  border-bottom: 1px solid var(--border, #ddd);
-  overflow-wrap: anywhere;
 }

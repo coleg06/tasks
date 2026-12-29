@@ -247,6 +247,15 @@ describe('application mount', () => {
     expect(container.querySelector<HTMLElement>('.task-row-priority')?.dataset.hintLabel).toBe(
       'High priority',
     );
+    const layouts = [...container.querySelectorAll<HTMLButtonElement>('.task-view-options button')];
+    expect(layouts.map((button) => button.textContent)).toEqual(['List', 'Board', 'Calendar']);
+    await act(async () => layouts[2]?.click());
+    await settle(() => container.querySelector('.task-calendar') !== null);
+    expect(layouts[2]?.getAttribute('aria-pressed')).toBe('true');
+    expect(layouts[0]?.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => layouts[0]?.click());
+    await settle(() => container.querySelector('.task-row:not(.is-skeleton)') !== null);
+    expect(container.querySelector('.task-calendar')).toBeNull();
     const hideAgentToggle = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
       (button) => button.textContent?.includes('Hide Agent tasks'),
     );
@@ -316,6 +325,15 @@ describe('application mount', () => {
     expect(document.querySelector('form[action="/auth/logout"]')).not.toBeNull();
 
     await settle(() => document.querySelector('.account-menu .account-version') !== null);
+    const actions = [...document.querySelectorAll('.account-menu [role="menuitem"]')];
+    expect(actions.map((action) => action.textContent)).toContain('Calendar & Webhooks');
+    expect(document.querySelector('.account-menu a[href="/docs"]')?.textContent).toBe(
+      'Documentation',
+    );
+    for (const action of actions) {
+      expect(action.querySelector('.menu-item-label')?.textContent).toBe(action.textContent);
+      expect(action.querySelector('.menu-item-icon svg[aria-hidden="true"]')).not.toBeNull();
+    }
     const versionLine = document.querySelector<HTMLElement>('.account-menu .account-version');
     expect(versionLine?.textContent).toBe(
       `${tenantProfile.productName} ${TASKS_RELEASE_VERSION} · 638b9a6`,

@@ -1,8 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
+import { BarChart3 } from 'lucide-react';
 import { useState } from 'react';
 import type { Productivity } from '../../../shared/productivity';
 import { readProductivity } from '../api/client';
 import { Modal } from '../ui/Modal';
+import './account-dialogs.css';
 
 function readGoals(account: string) {
   try {
@@ -48,12 +50,16 @@ export function ProductivityDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="Your productivity"
+      className="account-dialog"
+      icon={<BarChart3 />}
       description="Completions over the last 14 days. Days and Monday-start weeks use UTC."
     >
       {query.isPending ? (
         <p role="status">Loading progress…</p>
       ) : query.isError ? (
-        <p role="alert">Progress is unavailable. Try again when connected.</p>
+        <p role="alert" className="account-notice">
+          Progress is unavailable. Try again when connected.
+        </p>
       ) : stats ? (
         <div className="productivity-content">
           <strong className="productivity-streak">

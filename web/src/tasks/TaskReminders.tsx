@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Bell } from 'lucide-react';
 import { useState } from 'react';
 import { request } from '../api/client';
 
@@ -142,9 +143,12 @@ export function DueReminders() {
       void cache.invalidateQueries({ queryKey: ['reminders'] });
     },
   });
+  if (!query.data?.reminders?.length && !query.isError && !change.isError) return null;
   return (
     <details className="due-reminders">
-      <summary>Due reminders ({query.data?.reminders?.length ?? 0})</summary>
+      <summary>
+        <Bell aria-hidden="true" /> Due reminders ({query.data?.reminders?.length ?? 0})
+      </summary>
       {query.isError || change.isError ? (
         <p role="alert">Could not load or update reminders.</p>
       ) : null}

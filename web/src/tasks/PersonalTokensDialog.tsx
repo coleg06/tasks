@@ -1,6 +1,19 @@
+import {
+  ArrowUpRight,
+  BookOpen,
+  Check,
+  ChevronDown,
+  Copy,
+  Info,
+  KeyRound,
+  Plug,
+  Plus,
+  ShieldCheck,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ApiError, type PersonalToken, personalTokens } from '../api/client';
 import { Modal } from '../ui/Modal';
+import './account-dialogs.css';
 
 export function PersonalTokensDialog({
   kind,
@@ -18,12 +31,15 @@ export function PersonalTokensDialog({
   const [data, setData] = useState<Awaited<ReturnType<typeof client.list>>>();
   const [name, setName] = useState('');
   const [scope, setScope] = useState<PersonalToken['scope']>('read');
-  const [days, setDays] = useState(90);
+  const [days, setDays] = useState('90');
   const [secret, setSecret] = useState<{ id: string; token: string }>();
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [reload, setReload] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: retry a failed load on demand.
   useEffect(() => {
+    setError('');
     let active = true;
     void client.list().then(
       (result) => {
@@ -36,7 +52,7 @@ export function PersonalTokensDialog({
     return () => {
       active = false;
     };
-  }, [client, noun]);
+  }, [client, noun, reload]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -55,60 +71,65 @@ export function PersonalTokensDialog({
 
   return (
     <Modal
-      className="personal-tokens"
+      className="account-dialog personal-tokens"
+      icon={api ? <KeyRound /> : <Plug />}
       title={api ? 'API keys' : 'MCP tokens'}
       description={
         api
-          ? 'Let an app count your unfinished tasks or add tasks to your private Personal project.'
-          : 'Connect an AI client using your own Tasks permissions, including your personal tasks.'
+          ? 'Let an app count your tasks or add new ones to your private Personal project.'
+          : 'Connect an AI client with your Tasks permissions, including access to personal tasks.'
       }
       open
       onOpenChange={onOpenChange}
     >
-      <div className="stack-form">
-        {data ? (
-          <details className="form-message">
-            <summary>How to connect</summary>
-            <p>Use this HTTP header with every request.</p>
-            <code>Authorization: Bearer {api ? 'YOUR_KEY' : 'YOUR_TOKEN'}</code>
-            {api ? (
-              <>
-                <p>
-                  Count tasks assigned to you. Omit the filter to include future and undated tasks.
-                </p>
-                <code>GET {data.endpoint}/count?due=through_today</code>
-                <p>To add a task, send JSON with a key that can create tasks.</p>
-                <code>POST {data.endpoint}</code>
-                <code>{'{"title":"Check the calendar","dueDate":"2027-01-15"}'}</code>
-              </>
-            ) : (
-              <>
-                <p>Use Streamable HTTP at this endpoint.</p>
-                <code>{data.endpoint}</code>
-              </>
-            )}
-            <p>Keep {noun}s private. Revocation takes effect on the next request.</p>
-          </details>
-        ) : null}
-        {data && !data.usable ? (
-          <p className="form-message">MCP is unavailable. You can still revoke existing tokens.</p>
-        ) : null}
-        {error ? (
-          <p className="form-message is-error" role="alert">
-            {error}
-          </p>
-        ) : null}
-        {secret ? (
-          <>
-            <label>
-              Copy this {noun} now. It is shown only once.
-              <textarea
-                aria-label={api ? 'New API key' : 'New MCP token'}
-                readOnly
-                value={secret.token}
-                onFocus={(event) => event.currentTarget.select()}
-              />
-            </label>
+      {!data && !error ? <p role="status">Loading {noun}s…</p> : null}
+      {error ? (
+        <div className="account-notice is-error" role="alert">
+          {error}
+          {!data ? (
+            <button className="button-quiet" type="button" onClick={() => setReload((n) => n + 1)}>
+              Try again
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {data && !data.usable ? (
+        <div className="account-notice" role="status">
+          <Info size={18} aria-hidden="true" />
+          <div>
+            <strong>MCP is unavailable on this site</strong>
+            <p>
+              Ask your administrator to enable MCP before connecting an AI client.
+              {data.tokens.some((token) => !token.revoked_at)
+                ? ' You can still revoke existing tokens below.'
+                : null}
+            </p>
+          </div>
+        </div>
+      ) : null}
+      {secret ? (
+        <div className="stack-form account-secret">
+          <label>
+            <strong>Copy this {noun} now. It is shown only once.</strong>
+            <textarea
+              aria-label={api ? 'New API key' : 'New MCP token'}
+              readOnly
+              spellCheck={false}
+              value={secret.token}
+              onFocus={(event) => event.currentTarget.select()}
+            />
+          </label>
+          <div className="account-actions">
+            <button
+              className="button-quiet"
+              type="button"
+              onClick={() => {
+                setSecret(undefined);
+                setError('');
+              }}
+            >
+              Hide {noun}
+            </button>
             <button
               className="button-primary"
               type="button"
@@ -116,38 +137,44 @@ export function PersonalTokensDialog({
                 try {
                   await navigator.clipboard.writeText(secret.token);
                   setCopied(true);
+                  setError('');
                 } catch {
                   setError(`Select and copy the ${noun} manually.`);
                 }
               }}
             >
+              {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
               {copied ? 'Copied' : `Copy ${noun}`}
             </button>
-            <button className="button-quiet" type="button" onClick={() => setSecret(undefined)}>
-              Hide {noun}
-            </button>
-          </>
-        ) : (
-          <form
-            className="stack-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void run(async () => {
-                setSecret(await client.create(name, scope, days));
-                setCopied(false);
-                setName('');
-              });
-            }}
-          >
-            <label>
-              Name
-              <input
-                required
-                maxLength={100}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-              />
-            </label>
+          </div>
+        </div>
+      ) : data?.usable ? (
+        <form
+          className="stack-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (busy || !name.trim()) return;
+            void run(async () => {
+              setSecret(await client.create(name.trim(), scope, Number(days)));
+              setCopied(false);
+              setName('');
+              setScope('read');
+              setDays('90');
+            });
+          }}
+        >
+          <label>
+            Name
+            <input
+              required
+              maxLength={100}
+              autoComplete="off"
+              placeholder={api ? 'e.g. Desktop widget' : 'e.g. Desktop assistant'}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          <div className="account-fields">
             <label>
               Access
               <select
@@ -166,53 +193,96 @@ export function PersonalTokensDialog({
                 max={365}
                 required
                 value={days}
-                onChange={(event) => setDays(Number(event.target.value))}
+                onChange={(event) => setDays(event.target.value)}
               />
             </label>
-            <button
-              className="button-primary"
-              type="submit"
-              disabled={busy || !data?.usable || !name.trim()}
-            >
+          </div>
+          <div className="account-actions">
+            <span className="account-hint">
+              <ShieldCheck size={16} aria-hidden="true" />
+              Shown only once
+            </span>
+            <button className="button-primary" type="submit" disabled={busy || !name.trim()}>
+              <Plus aria-hidden="true" />
               Create {noun}
             </button>
-          </form>
-        )}
-      </div>
-      {data?.tokens.length ? (
-        <div className="member-list">
-          {data.tokens.map((token) => (
-            <div key={token.id}>
-              <span>
-                {token.name}
-                <small>
-                  {access[token.scope]} ·{' '}
-                  {token.revoked_at
-                    ? 'Revoked'
-                    : token.expires_at <= Date.now() / 1000
-                      ? 'Expired'
-                      : `Expires ${new Date(token.expires_at * 1000).toLocaleDateString()}`}
-                </small>
-              </span>
-              {!token.revoked_at ? (
-                <button
-                  className="button-quiet"
-                  disabled={busy}
-                  type="button"
-                  onClick={() => {
-                    void run(async () => {
-                      await client.revoke(token.id);
-                      if (secret?.id === token.id) setSecret(undefined);
-                    });
-                  }}
-                >
-                  Revoke
-                </button>
-              ) : null}
-            </div>
-          ))}
-        </div>
+          </div>
+        </form>
       ) : null}
+      {data?.tokens.length ? (
+        <section className="account-section">
+          <h3>Your {noun}s</h3>
+          <ul className="account-list">
+            {data.tokens.map((token) => (
+              <li key={token.id}>
+                <span>
+                  <strong>{token.name}</strong>
+                  <small>
+                    {access[token.scope]} ·{' '}
+                    {token.revoked_at
+                      ? 'Revoked'
+                      : token.expires_at <= Date.now() / 1000
+                        ? 'Expired'
+                        : `Expires ${new Date(token.expires_at * 1000).toLocaleDateString()}`}
+                  </small>
+                </span>
+                {!token.revoked_at ? (
+                  <button
+                    className="button-quiet"
+                    disabled={busy}
+                    type="button"
+                    onClick={() => {
+                      void run(async () => {
+                        await client.revoke(token.id);
+                        if (secret?.id === token.id) setSecret(undefined);
+                      });
+                    }}
+                  >
+                    Revoke
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {data?.usable ? (
+        <details className="account-section account-setup">
+          <summary>
+            How to connect <ChevronDown size={16} aria-hidden="true" />
+          </summary>
+          {api ? (
+            <>
+              <p>
+                Count your unfinished assignments due today or earlier. Remove the filter to include
+                future and undated tasks.
+              </p>
+              <code>GET {data.endpoint}/count?due=through_today</code>
+              <p>With create access, send a JSON body to add a task.</p>
+              <code>POST {data.endpoint}</code>
+              <code>{'{"title":"Check the calendar","dueDate":"2027-01-15"}'}</code>
+            </>
+          ) : (
+            <>
+              <p>Choose Streamable HTTP in your client and enter this server URL.</p>
+              <code>{data.endpoint}</code>
+            </>
+          )}
+          <p>Send this header with each request.</p>
+          <code>Authorization: Bearer {api ? 'YOUR_KEY' : 'YOUR_TOKEN'}</code>
+          <p>Keep {noun}s private. Revocation takes effect on the next request.</p>
+        </details>
+      ) : null}
+      <a
+        className="account-guide"
+        href={api ? '/docs/api' : '/docs/mcp'}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <BookOpen size={16} aria-hidden="true" />
+        {api ? 'Personal API guide' : 'MCP setup guide'}
+        <ArrowUpRight size={14} aria-hidden="true" />
+      </a>
     </Modal>
   );
 }
