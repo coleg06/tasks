@@ -13,8 +13,9 @@ one process, one database file, no queue, no cache, no external service you did 
 
 ## Built-in documentation
 
-Open `/docs` on your Tasks site or select **Documentation** in the account menu.
-Search for a workflow or an API path. The API reference lists routes for this installation.
+Open `/docs` at the same address as your Tasks installation, or select **Documentation** in the
+account menu. Search for a workflow or an API path. The reference lists routes for that installation.
+Open `/docs/mcp` for client setup or `/docs/agents` for examples.
 Agents can read `/llms.txt` for the index, `/llms-full.txt` for all guides, or `/docs/api.json`
 for the release version and supported HTTP endpoints. Site access rules still apply.
 
@@ -32,8 +33,8 @@ for the release version and supported HTTP endpoints. Site access rules still ap
   Create and revoke keys from your account menu. This works with MCP turned off.
 - **AI agents as first-class users.** A built-in `Agent` principal can be assigned work and leave
   comments. Agents reach Tasks through the [MCP endpoint](#use-it-from-an-ai-agent-mcp) or a small
-  HTTP API, with read-only or read/write credentials, optional expiry, and idempotency keys on every
-  write.
+  HTTP API. A personal MCP token gives a client read-only or read/write access within your existing
+  permissions.
 - **Events module (optional).** An event request becomes a plan: deadlines worked back from the
   event date, accountable owners per area (communications, facilities, registration, ...), versioned
   copy and artwork, human approvals, and a readiness gate before an event is marked ready. An
@@ -46,22 +47,37 @@ for the release version and supported HTTP endpoints. Site access rules still ap
   authenticates users (oauth2-proxy, Authentik, ...) and hands it the email in a header.
   Self-hosted SQLite also supports local usernames and passwords with optional signup.
 
+## Build the browser demo
+
+With Node 24 or newer, run `npm ci` and `npm run build:demo` from this public release.
+Serve `dist` on localhost or over HTTPS and open `/demo/`. The navigation also links to
+`/`, `/docs`, `/docs/mcp` and `/install` on the host site. Supply those pages separately.
+
+The demo runs the task interface, API handlers and a temporary SQLite database in the tab.
+It starts with fictional data. Select **Try MCP** to run four read-only tools on the shared
+projects as the sample Agent. Your Personal project stays private to the sample user.
+Reloading or choosing **Reset demo** discards edits. Use sample data only.
+
+This build has no network API, remote MCP endpoint, real sign-in, uploads or scheduled work.
+It works with `connect-src 'none'` and requires `'wasm-unsafe-eval'` in `script-src` for SQLite.
+See the [browser entry](web/demo/main.jsx) and [local transport](web/demo/transport.mjs).
+
 ## Try it in five minutes
 
-You need Node 24 or newer and nothing else. This runs the real server against a local SQLite file,
-signed in as an administrator without any identity provider, **bound to your loopback interface**.
+Download or clone this repository and open a terminal in its root directory. With Node 24 or newer
+and npm, you can run the server against a local SQLite file. The trial automatically signs you in
+as an administrator and **binds only to the loopback interface**.
 
 ```sh
-git clone <this repository> tasks && cd tasks
 npm ci
 npm run build
 node examples/local/try-it.mjs you@example.org
 ```
 
-Open <http://127.0.0.1:8080>. Your data lives in `./.tasks-local`; delete the directory to start
-over. The script starts the server on port 8081 in trusted-upstream mode and a ten-line proxy on
-8080 that stamps every request with your email, which is exactly what a real authenticating proxy
-does, minus the authentication. Never expose it beyond your machine.
+Open <http://127.0.0.1:8080> for the app or <http://127.0.0.1:8080/docs> for its guides.
+The trial proxy on port 8080 supplies your identity to the server on port 8081 without checking
+who made the request. Anyone who can reach the proxy has administrator access. Never expose it
+beyond your machine. Press Ctrl+C to stop. Your data stays in `./.tasks-local` between runs.
 
 ## Run it for real
 
@@ -142,40 +158,34 @@ schema.
 
 ## Use it from an AI agent (MCP)
 
-Tasks serves a stateless Streamable HTTP MCP endpoint at `/mcp`. Its tools call the same handlers
-the browser uses, so validation, permissions, audit history and concurrency checks are shared. The
-tools are `task_list`, `task_search`, `task_get`, `task_create`, `task_update` (needs the current
-task version), `task_comment`, `task_archive`, `task_restore` (canonical key and version), and
-`task_bulk`. Writes need an idempotency key.
+MCP is off on a fresh installation. To use personal tokens on a SQLite or D1 installation,
+apply the migrations and set `TASKS_MCP_ENABLED=true` and `TASKS_MCP_AUTH_MODE=token` in the
+server configuration. Restart or redeploy the app. A credential registry is optional in this mode.
+Serve `/mcp` over HTTPS on your Tasks site. A reverse proxy must preserve the original `Host`
+header and forward MCP requests without redirecting them to browser sign-in.
 
-MCP is optional and off on a new install. To turn it on with a token:
+1. Sign in and open **MCP tokens** from the account menu. Name the client, start with **Read only**,
+   choose an expiry and create the token. Save it in the client's credential store. It appears once.
+2. Choose Streamable HTTP in the client. Use the address shown in the dialog, ending in `/mcp`,
+   and send `Authorization: Bearer <token>`. Personal API keys are separate credentials.
+3. Ask the client to call `task_list` with `{"view":"mine"}`. A personal token acts as you.
+   Revoke it from **MCP tokens** when you disconnect the client.
 
-1. Create a credential. It prints the token once, plus a registry entry:
+During initialization, `serverInfo.websiteUrl` points to the app's `/docs/mcp` setup guide.
+Use `tools/list` to discover the tools and input schemas on the connected server. For example,
+use `task_search` to find work, `task_summary` for counts, and `task_get` for details and the
+current version. Follow `nextOffset` while `hasMore` is true for lists and searches.
 
-   ```sh
-   node dist/mcp-create-credential.js --name "My agent" --scope read_write
-   # from a checkout: npm run mcp:create-credential -- --name "My agent" --scope read_write
-   ```
+Read/write clients can use `task_create`, `task_update`, `task_comment`, `task_archive`,
+`task_restore` and `task_bulk` within their permissions. Use the current version for updates,
+archives and restores. Where a tool requires `idempotencyKey`, generate one per change and
+reuse it only for an identical retry. The tool catalog also covers projects, sections, labels,
+saved filters and sprints. `task_placement` requires a backend with multi-project support.
 
-2. Configure the server, keeping the registry as a secret:
-
-   ```sh
-   TASKS_MCP_ENABLED=true
-   TASKS_MCP_AUTH_MODE=token
-   TASKS_MCP_CREDENTIALS_JSON='{"version":1,"credentials":[<entry>]}'
-   ```
-
-3. Point your client at `<TASKS_PUBLIC_ORIGIN>/mcp` with `Authorization: Bearer <token>`.
-
-Use HTTPS, because the token is the only credential in this mode. A reverse proxy must preserve the
-`Host` header, since `/mcp` accepts only the host of `TASKS_PUBLIC_ORIGIN`. `read` credentials can't
-write. Set `TASKS_MCP_ENABLED=false` to switch MCP off on any server, even with credentials
-configured; `/mcp` and `/api/agent/v1` then answer 404.
-
-The default mode, `gateway-and-token`, also requires a secret that a private gateway adds to each
-request, so a leaked client token is useless on its own. See
-[`docs/HOSTING.md`](docs/HOSTING.md#mcp-server) for that mode, rotation and client configuration.
-The agent is a database user that cannot sign in; its permissions are task view, manage and comment.
+The default `gateway-and-token` mode requires a private gateway to supply a second credential.
+See the [hosting guide](docs/HOSTING.md#mcp-server) for that mode, shared Agent credentials,
+token rotation and client configuration. Setting `TASKS_MCP_ENABLED=false` disables both `/mcp`
+and `/api/agent/v1`.
 
 ## Configuration
 

@@ -17,6 +17,7 @@ import {
   setOfflineAccount,
 } from '../offline/queue';
 import { notifyEmbedSessionExpired } from './embed';
+import { browserDemo, sendRequest } from './transport';
 import type {
   AccountPreferences,
   AdminData,
@@ -192,7 +193,11 @@ const grantDependent =
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   const method = (init?.method ?? 'GET').toUpperCase();
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && typeof document !== 'undefined') {
+  if (
+    !browserDemo &&
+    !['GET', 'HEAD', 'OPTIONS'].includes(method) &&
+    typeof document !== 'undefined'
+  ) {
     const csrf = document.cookie
       .split(';')
       .map((part) => part.trim())
@@ -214,17 +219,22 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     !path.startsWith('/api/account/api-keys') &&
     !path.startsWith('/api/account/mcp-tokens') &&
     !path.split('?')[0]?.endsWith('/participant-candidates');
-  if (safeRead && !(placementReads && grantDependent.test(path)) && !navigator.onLine) {
+  if (
+    !browserDemo &&
+    safeRead &&
+    !(placementReads && grantDependent.test(path)) &&
+    !navigator.onLine
+  ) {
     const cached = await readCached<T>(path);
     if (cached !== undefined) return cached;
   }
-  const response = await fetch(path, { ...init, headers });
+  const response = await sendRequest(path, { ...init, headers });
 
   if (response.status === 204) return undefined as T;
 
   const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
 
-  if (response.status === 401) {
+  if (!browserDemo && response.status === 401) {
     await clearOfflineData();
     void notifyEmbedSessionExpired();
   }
@@ -267,7 +277,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     );
   }
 
-  if (path === '/api/bootstrap') {
+  if (!browserDemo && path === '/api/bootstrap') {
     const user = payload.user as { email?: string } | null;
     if (user?.email && !payload.impersonation) setOfflineAccount(user.email);
     else await clearOfflineData();
@@ -281,6 +291,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     detail?.placements ||
     (Array.isArray(payload.tasks) && payload.tasks.some((task) => task?.placements));
   if (
+    !browserDemo &&
     safeRead &&
     response.ok &&
     !detail?.participantOnly &&

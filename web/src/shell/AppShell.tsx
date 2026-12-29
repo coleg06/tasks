@@ -4,6 +4,7 @@ import { tenantProfile } from '../../../shared/tenant-profile';
 import { ApiError } from '../api/client';
 import { embedSessionExpired, isFramed, notifyEmbedSessionExpired } from '../api/embed';
 import { useBootstrap, useStopAdminImpersonation } from '../api/queries';
+import { browserDemo } from '../api/transport';
 import { useRealtimeSync } from '../api/useRealtimeSync';
 import { useOfflineSync } from '../offline/useOfflineSync';
 import { QuickAddDialog } from '../tasks/QuickAddDialog';
@@ -28,7 +29,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     bootstrap.data?.impersonation ? '' : (bootstrap.data?.user?.email ?? ''),
   );
   const stopImpersonation = useStopAdminImpersonation();
-  useRealtimeSync(bootstrap.data?.user?.id);
+  useRealtimeSync(browserDemo ? undefined : bootstrap.data?.user?.id);
   const signedIn = Boolean(bootstrap.data?.user);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 

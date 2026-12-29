@@ -3,6 +3,7 @@ import { enqueueMutation } from '../offline/queue';
 import { rescheduleTasks } from '../tasks/reschedule';
 import { notify } from '../ui/Toast';
 import { api } from './client';
+import { browserDemo } from './transport';
 import type {
   AccountPreferences,
   AssignedEventWorkItem,
@@ -176,7 +177,7 @@ export function usePatchTask() {
       optimistic?: Partial<TaskSummary>;
       expected?: { version: number; revision?: string };
     }) =>
-      navigator.onLine !== false
+      browserDemo || navigator.onLine !== false
         ? expected
           ? api.patchTask(key, patch, expected)
           : api.patchTask(key, patch)
@@ -256,7 +257,7 @@ export function useCreateTask() {
   return useMutation({
     networkMode: 'always',
     mutationFn: (input: Parameters<typeof api.createTask>[0]) =>
-      navigator.onLine !== false
+      browserDemo || navigator.onLine !== false
         ? api.createTask(input)
         : enqueueMutation({
             kind: 'createTask',
@@ -276,7 +277,7 @@ export function useCreateComment(taskKey: string) {
   return useMutation({
     networkMode: 'always',
     mutationFn: (body: string) =>
-      navigator.onLine !== false
+      browserDemo || navigator.onLine !== false
         ? api.createComment(taskKey, body)
         : enqueueMutation({
             kind: 'createComment',

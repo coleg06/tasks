@@ -1,6 +1,6 @@
 {
   "name": "@tasks-service/tasks",
-  "version": "1.21.1",
+  "version": "1.22.0",
   "private": true,
   "type": "module",
   "packageManager": "npm@12.0.2",
@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "tsc -b && npm run build:worker && npm run build:self-hosted && npm run build:mcp && vite build",
+    "build:demo": "node web/demo/build.mjs",
     "build:mcp": "esbuild src/mcp/standalone.ts src/mcp/tools.ts --bundle --format=esm --platform=node --target=node24 --outdir=dist/mcp",
     "build:self-hosted": "esbuild src/self-hosted/server.ts --bundle --format=esm --platform=node --target=node24 --outfile=dist/server.js && esbuild src/self-hosted/migrate.ts --bundle --format=esm --platform=node --target=node24 --outfile=dist/migrate.js && esbuild src/mcp/create-credential.ts --bundle --format=esm --platform=node --target=node24 --outfile=dist/mcp-create-credential.js",
     "build:web": "vite build",
@@ -35,7 +36,7 @@
     "@tanstack/react-router": "1.170.29",
     "agents": "0.28.1",
     "fractional-indexing": "4.0.0",
-    "hono": "4.13.16",
+    "hono": "4.13.28",
     "jose": "6.2.9",
     "lucide-react": "1.31.0",
     "react": "19.2.8",
@@ -46,6 +47,7 @@
     "@biomejs/biome": "2.5.8",
     "@cloudflare/vitest-pool-workers": "0.21.3",
     "@cloudflare/workers-types": "5.20260926.1",
+    "@sqlite.org/sqlite-wasm": "3.55.0-build1",
     "@tailwindcss/vite": "4.3.3",
     "@types/node": "24.10.2",
     "@types/react": "19.2.18",

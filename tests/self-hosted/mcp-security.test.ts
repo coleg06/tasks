@@ -103,6 +103,23 @@ async function rpc(response: Response) {
   return JSON.parse(data ?? '{}');
 }
 
+it('uses the configured browser origin for documentation behind a proxy', async () => {
+  const origin = 'https://tasks.example.test:9443';
+  const handler = await createTasksMcpHandler({
+    client: { ...identity, role: 'Agent' },
+    env: { ENVIRONMENT: 'dev', TASKS_PUBLIC_ORIGIN: origin } as Env,
+    request: new Request('http://proxy.example.test/mcp'),
+    callApi: vi.fn(),
+  });
+  const initialize = body('initialize', {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'fixture-client', version: '1.0.0' },
+  });
+  const reply = await rpc(await handler.fetch(request(origin, initialize)));
+  expect(reply.result.serverInfo.websiteUrl).toBe(`${origin}/docs/mcp`);
+});
+
 describe.each(['worker', 'worker-callable', 'standalone'] as const)(
   '%s MCP security limits',
   (entryPoint) => {

@@ -1,15 +1,17 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { replayOfflineMutation } from '../api/client';
+import { browserDemo } from '../api/transport';
 import { pendingMutations, replayMutations, setOfflineAccount } from './queue';
 
 export function useOfflineSync(account: string) {
   const client = useQueryClient();
-  const [online, setOnline] = useState(navigator.onLine);
+  const [online, setOnline] = useState(browserDemo || navigator.onLine);
   const [pending, setPending] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    if (browserDemo) return;
     if (account) setOfflineAccount(account);
     else if (navigator.onLine) setOfflineAccount('');
     let active = true;

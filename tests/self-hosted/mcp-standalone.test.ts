@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { tenantProfile } from '../../shared/tenant-profile';
+import { TASKS_RELEASE_VERSION } from '../../shared/version';
 import type { TaskReadBackend } from '../../src/core/contracts';
 import {
   createStandaloneMcpHandler,
@@ -29,7 +30,7 @@ const access = {
   },
 };
 
-function fixture() {
+function fixture(websiteUrl?: string) {
   const callApi = vi.fn(async (_path: string, _init?: RequestInit) =>
     Response.json({ tasks: [], verified: true }),
   );
@@ -44,6 +45,7 @@ function fixture() {
   const composition: TasksMcpComposition = {
     tenant: 'fixture-tenant',
     serverName: 'fixture-tasks',
+    ...(websiteUrl === undefined ? {} : { websiteUrl }),
     instructions: 'Fixture tenant tasks only.',
     authenticate,
     ready,
@@ -81,6 +83,46 @@ async function rpc(response: Response) {
 }
 
 describe('standalone MCP composition', () => {
+  it.each([undefined, 'https://docs.example.test/getting-started/mcp'])(
+    'advertises only the configured website on initialization (%s)',
+    async (websiteUrl) => {
+      const { handler, callApi } = fixture(websiteUrl);
+      const reply = await rpc(
+        await handler(
+          request('initialize', {
+            protocolVersion: '2025-06-18',
+            capabilities: {},
+            clientInfo: { name: 'fixture-client', version: '1.0.0' },
+          }),
+        ),
+      );
+      expect(reply.result.serverInfo).toEqual({
+        name: 'fixture-tasks',
+        version: TASKS_RELEASE_VERSION,
+        ...(websiteUrl ? { websiteUrl } : {}),
+      });
+      expect(callApi).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    '',
+    '/docs/mcp',
+    'https:docs.example.test',
+    'https://docs.example.test/first guide',
+    'http://docs.example.test',
+    'https://user@docs.example.test/',
+    'https://*.example.test/',
+    'https://0.0.0.0/',
+    'https://[::]/',
+    'https://docs.example.test/?private',
+    'https://docs.example.test/#private',
+  ])('rejects an invalid website at startup without reflecting it (%s)', (websiteUrl) => {
+    expect(() => fixture(websiteUrl)).toThrow(
+      /^Composition websiteUrl must be an HTTPS URL without credentials, query or fragment$/,
+    );
+  });
+
   it('serves the injected tool catalog to legacy Streamable HTTP clients', async () => {
     const { handler } = fixture();
     const result = await rpc(await handler(request()));

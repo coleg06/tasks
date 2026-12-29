@@ -255,10 +255,21 @@ describe('worker foundation', () => {
     );
     expect(response.status, await response.clone().text()).toBe(200);
     const body = await response.text();
-    expect(body).toContain('"jsonrpc":"2.0"');
-    expect(body).toContain(
-      `"serverInfo":{"name":"${tenantProfile.mcp.serverName}","version":"${TASKS_RELEASE_VERSION}"}`,
-    );
+    const data =
+      body
+        .split('\n')
+        .find((line) => line.startsWith('data: '))
+        ?.slice(6) ?? body;
+    expect(JSON.parse(data)).toMatchObject({
+      jsonrpc: '2.0',
+      result: {
+        serverInfo: {
+          name: tenantProfile.mcp.serverName,
+          version: TASKS_RELEASE_VERSION,
+          websiteUrl: `${testOrigins.development}/docs/mcp`,
+        },
+      },
+    });
   });
 
   it('rejects cookie-authenticated browser mutations without exact origin and CSRF proof', async () => {

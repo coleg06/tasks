@@ -263,8 +263,9 @@ set `TASKS_MCP_ENABLED=true` and explicitly set `TASKS_MCP_AUTH_MODE=token`. A r
 in this mode: users can create their own tokens without an operator creating Agent credentials.
 `/mcp` is served on the same port and public origin as the website; forward that path through your
 TLS proxy to the application, without redirecting MCP clients to an interactive login page.
-The standalone composition runtime remains a separate, deployment-owned option and does not use
-these account routes.
+During MCP initialization the app returns the site's `/docs/mcp` setup guide as
+`serverInfo.websiteUrl`. The standalone composition runtime uses an optional deployment-supplied
+link and does not use these account routes.
 
 1. Sign in to your instance in a browser. Open the account menu and choose **MCP tokens**.
 2. Enter a name (for example, “Laptop”), choose read-only or read-and-write, and an expiry of
@@ -344,8 +345,9 @@ url = "https://tasks.example.org/mcp"
 bearer_token_env_var = "TASKS_MCP_TOKEN"
 ```
 
-Every mutation takes an `idempotencyKey` so a retry cannot repeat it. Actions are attributed to a
-non-login `Agent` principal and recorded in the audit log.
+Check `tools/list` for each tool's input schema. For tools that require `idempotencyKey`, use
+a unique key for each change and reuse it only for an identical retry. Registry credentials act
+as the non-login `Agent` principal. Personal tokens act as their owner.
 
 ### Scheduler
 

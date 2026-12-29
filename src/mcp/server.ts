@@ -44,11 +44,15 @@ export async function createTasksMcpHandler(dependencies: McpDependencies) {
       }
     : tenantProfile;
   const permissions = owner ? await effectivePermissionKeys(dependencies.env, owner.id) : [];
-  const hostname = new URL(publicOrigin(dependencies.env, dependencies.request.url)).hostname;
+  const { origin, hostname } = new URL(publicOrigin(dependencies.env, dependencies.request.url));
   const handler = createMcpHandler(
     () => {
       const server = new McpServer(
-        { name: tenantProfile.mcp.serverName, version: TASKS_RELEASE_VERSION },
+        {
+          name: tenantProfile.mcp.serverName,
+          version: TASKS_RELEASE_VERSION,
+          websiteUrl: `${origin}/docs/mcp`,
+        },
         {
           instructions: tenantProfile.mcp.instructions,
           maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS,

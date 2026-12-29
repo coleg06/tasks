@@ -18,6 +18,7 @@ import {
   useTask,
   useTasks,
 } from '../api/queries';
+import { browserDemo } from '../api/transport';
 import type { IssueType, TaskActivity, TaskEffort, TaskPriority, TaskStatus } from '../api/types';
 import {
   effortLabels,
@@ -355,15 +356,17 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                       ? 'Saved'
                       : ''}
             </span>
-            <button
-              aria-label="Copy task link"
-              className="icon-button"
-              onClick={() => void copyTaskLink()}
-              title="Copy link to task"
-              type="button"
-            >
-              <Link2 aria-hidden="true" />
-            </button>
+            {!browserDemo && (
+              <button
+                aria-label="Copy task link"
+                className="icon-button"
+                onClick={() => void copyTaskLink()}
+                title="Copy link to task"
+                type="button"
+              >
+                <Link2 aria-hidden="true" />
+              </button>
+            )}
             {canEditHome && !portable ? (
               <button
                 className="icon-button"
@@ -727,7 +730,7 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                   </div>
                 ) : null}
               </dl>
-              {!portable && !detail.participantOnly ? (
+              {!browserDemo && !portable && !detail.participantOnly ? (
                 <TaskReminders taskKey={taskKey} dueDate={detail.dueDate} />
               ) : null}
               <section className="detail-section">
@@ -877,7 +880,7 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                   allowPortableCreate={canManage && capabilities.data?.mutations?.create === true}
                 />
               ) : null}
-              {!portable && !detail.participantOnly ? (
+              {!browserDemo && !portable && !detail.participantOnly ? (
                 <TaskAttachments
                   taskKey={taskKey}
                   attachments={detail.attachments}

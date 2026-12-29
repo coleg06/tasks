@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.22.0
+
+- Build a standalone browser demo from the public source. The task interface and API run in the tab with fictional projects and a temporary SQLite database. Try four read-only MCP tools against the shared projects.
+- MCP clients can discover the installation’s setup guide through `serverInfo.websiteUrl`. The integrated server links to `/docs/mcp`. Standalone deployments can supply their own HTTPS documentation link.
+- Update setup instructions for personal MCP tokens and describe how to discover the tools available on each server.
+
 ## 1.21.1
 
 - Add searchable guides at `/docs` for using Tasks and connecting agents. The API reference and `/docs/api.json` reflect the routes on each site. Read individual guides as Markdown or use `/llms.txt` and `/llms-full.txt`.

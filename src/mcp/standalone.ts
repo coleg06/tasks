@@ -15,6 +15,8 @@ export interface TasksMcpComposition {
   readonly tenant: string;
   readonly serverName: string;
   readonly instructions: string;
+  /** Optional public documentation link for clients. The standalone runtime serves no web UI. */
+  readonly websiteUrl?: string;
   /** Revalidate credentials on every request, including expiry and file reload. */
   authenticate(request: Request): Promise<TasksMcpIdentity | null>;
   /** Register tenant-compatible tools backed by the canonical audited task service. */
@@ -48,6 +50,25 @@ function publicOrigin(value: string) {
   return url;
 }
 
+function compositionWebsite(value: string | undefined) {
+  if (value === undefined) return undefined;
+  const url = typeof value === 'string' ? URL.parse(value) : null;
+  if (
+    url?.protocol !== 'https:' ||
+    !/^https:\/\/[^/]/i.test(value) ||
+    url.username ||
+    url.password ||
+    url.hostname.includes('*') ||
+    ['0.0.0.0', '[::]'].includes(url.hostname) ||
+    /[?#\\\s]/.test(value)
+  ) {
+    throw new Error(
+      'Composition websiteUrl must be an HTTPS URL without credentials, query or fragment',
+    );
+  }
+  return url.href;
+}
+
 export function createStandaloneMcpHandler(
   composition: TasksMcpComposition,
   configuration: TasksMcpRuntimeConfiguration,
@@ -60,6 +81,7 @@ export function createStandaloneMcpHandler(
   if (!composition.serverName.trim() || !composition.instructions.trim()) {
     throw new Error('Composition server identity is required');
   }
+  const websiteUrl = compositionWebsite(composition.websiteUrl);
 
   return async (request: Request) => {
     const url = new URL(request.url);
@@ -101,7 +123,11 @@ export function createStandaloneMcpHandler(
       const handler = createMcpHandler(
         () => {
           const server = new McpServer(
-            { name: composition.serverName, version: TASKS_RELEASE_VERSION },
+            {
+              name: composition.serverName,
+              version: TASKS_RELEASE_VERSION,
+              ...(websiteUrl ? { websiteUrl } : {}),
+            },
             {
               instructions: composition.instructions,
               maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS,

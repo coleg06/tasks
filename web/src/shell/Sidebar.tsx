@@ -30,6 +30,7 @@ import { tenantProfile } from '../../../shared/tenant-profile';
 import { TASKS_RELEASE_VERSION } from '../../../shared/version';
 import { useSavedFilters } from '../api/customization';
 import { useBootstrap, useProjects } from '../api/queries';
+import { browserDemo } from '../api/transport';
 import type { TaskView } from '../api/types';
 import { viewLabels } from '../api/types';
 import { clearOfflineData } from '../offline/queue';
@@ -192,7 +193,7 @@ export function Sidebar({
         ) : null}
         {showTaskWorkspace ? (
           <nav className="tasks-nav" aria-label="Task views">
-            {tenantProfile.tasks.apiMode === 'legacy' ? <DueReminders /> : null}
+            {!browserDemo && tenantProfile.tasks.apiMode === 'legacy' ? <DueReminders /> : null}
             {canViewTasks && (
               <Link
                 className={onTasks && search.needsMe ? 'is-active' : ''}
@@ -335,13 +336,19 @@ export function Sidebar({
           above it. */}
       <div className="tasks-account">
         <DropdownMenu.Root>
-          <DropdownMenu.Trigger className="account-trigger">
+          <DropdownMenu.Trigger className="account-trigger" disabled={browserDemo}>
             <Avatar email={user?.email} name={displayName} photoUrl={user?.photo_url} />
             <span className="account-identity">
               <strong>{displayName}</strong>
-              <small>{bootstrap.data?.authMode === 'local' ? 'Local account' : user?.email}</small>
+              <small>
+                {browserDemo
+                  ? 'Demo account'
+                  : bootstrap.data?.authMode === 'local'
+                    ? 'Local account'
+                    : user?.email}
+              </small>
             </span>
-            <ChevronsUpDown aria-hidden="true" />
+            {!browserDemo && <ChevronsUpDown aria-hidden="true" />}
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
             <DropdownMenu.Content

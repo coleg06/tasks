@@ -93,6 +93,11 @@ describe.skipIf(!legacy)('self-hosted MCP in token mode (real server, real MCP c
     const client = await connect(base, writer.token);
     try {
       expect(client.getServerVersion()?.name).toBe(tenantProfile.mcp.serverName);
+      const websiteUrl = client.getServerVersion()?.websiteUrl;
+      expect(websiteUrl).toBe(`${base}/docs/mcp`);
+      const guide = await fetch(`${base}/docs/mcp`);
+      expect(guide.status).toBe(200);
+      expect(await guide.text()).toContain('<h1>MCP setup</h1>');
       const tools = (await client.listTools()).tools.map((tool) => tool.name);
       expect(tools).toEqual(expect.arrayContaining(['task_list', 'task_create', 'task_update']));
 

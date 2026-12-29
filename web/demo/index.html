@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <meta name="color-scheme" content="light dark">
+    <title>Tasks · Interactive demo</title>
+    <link rel="icon" href="../public/task-icon.svg">
+  </head>
+  <body>
+    <header class="trial-bar">
+      <a href="/" class="trial-home"><span aria-hidden="true">←</span> Tasks</a>
+      <span class="trial-mode">Demo</span>
+      <span class="trial-note">Only in this tab. Reloading resets your changes.</span>
+      <nav>
+        <span id="tools"></span>
+        <a href="/docs" target="_blank" rel="noopener noreferrer">Docs</a>
+        <button type="button" id="reset">Reset demo</button>
+      </nav>
+    </header>
+    <div id="root">
+      <div class="trial-load" role="status">
+        <strong>Opening your sample workspace…</strong>
+        <span>Preparing a temporary database in this tab.</span>
+        <noscript>Please enable JavaScript to use this demo.</noscript>
+      </div>
+    </div>
+    <script type="module" src="./main.jsx"></script>
+  </body>
+</html>
