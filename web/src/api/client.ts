@@ -116,6 +116,7 @@ const messages: Record<string, string> = {
   planning_migration_required:
     'Planning is unavailable until the database upgrade completes. Your task has not been changed.',
   invalid_planning: 'A scheduled time needs a scheduled date and a named time zone.',
+  api_key_limit: 'You have 32 active API keys. Revoke one before creating another.',
   mcp_token_limit: 'You have 32 active MCP tokens. Revoke one before creating another.',
   mcp_not_configured:
     'MCP is disabled or not configured correctly. Ask your administrator to enable issuance.',
@@ -210,6 +211,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     method === 'GET' &&
     path.startsWith('/api/') &&
     !path.startsWith('/api/admin') &&
+    !path.startsWith('/api/account/api-keys') &&
+    !path.startsWith('/api/account/mcp-tokens') &&
     !path.split('?')[0]?.endsWith('/participant-candidates');
   if (safeRead && !(placementReads && grantDependent.test(path)) && !navigator.onLine) {
     const cached = await readCached<T>(path);
@@ -1334,7 +1337,7 @@ export const api = {
     ),
 };
 
-export type PersonalMcpToken = {
+export type PersonalToken = {
   id: string;
   name: string;
   scope: 'read' | 'read_write';
@@ -1342,18 +1345,22 @@ export type PersonalMcpToken = {
   expires_at: number;
   revoked_at: number | null;
 };
-export const personalMcpTokens = {
-  list: () =>
-    request<{ tokens: PersonalMcpToken[]; endpoint: string; usable: boolean }>(
-      '/api/account/mcp-tokens',
-    ),
-  create: (name: string, scope: 'read' | 'read_write', expiresInDays: number) =>
-    request<{ token: string }>('/api/account/mcp-tokens', {
-      method: 'POST',
-      body: JSON.stringify({ name, scope, expiresInDays }),
-    }),
-  revoke: (id: string) =>
-    request<void>(`/api/account/mcp-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+function personalTokenClient(path: string) {
+  return {
+    list: () => request<{ tokens: PersonalToken[]; endpoint: string; usable: boolean }>(path),
+    create: (name: string, scope: PersonalToken['scope'], expiresInDays: number) =>
+      request<{ id: string; token: string }>(path, {
+        method: 'POST',
+        body: JSON.stringify({ name, scope, expiresInDays }),
+      }),
+    revoke: (id: string) =>
+      request<void>(`${path}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  };
+}
+
+export const personalTokens = {
+  api: personalTokenClient('/api/account/api-keys'),
+  mcp: personalTokenClient('/api/account/mcp-tokens'),
 };
 
 export type NativeSession = { id: string; created_at: number; expires_at: number };

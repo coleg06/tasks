@@ -63,8 +63,10 @@ export interface Env {
   TASKS_PUBLIC_ORIGIN?: string;
   TASKS_EMBED_FRAME_ANCESTORS?: string;
   TASKS_EMBED_GRANT_PUBLIC_KEY?: string;
-  /** `session` (default, Google sign-in) or `trusted-upstream` (identity from proxy headers). */
+  /** Google session (default), trusted-upstream, or self-hosted local username and password. */
   TASKS_AUTH_MODE?: string;
+  TASKS_LOCAL_SIGNUP?: string;
+  LOCAL_ACCOUNTS?: import('./auth/local').LocalAccounts;
   /** Trusted-upstream: header carrying the authenticated email. Required in that mode. */
   TASKS_TRUSTED_UPSTREAM_EMAIL_HEADER?: string;
   /** Trusted-upstream: optional header carrying the display name. */

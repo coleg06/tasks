@@ -11,8 +11,8 @@ import {
 } from './account/alerts';
 import { updateAccountPreferences } from './account/api';
 import { registerAccountEmailRoutes } from './account/email';
-import { registerMcpTokenRoutes } from './account/mcp-tokens';
 import { registerNativeSessionRoutes } from './account/native-sessions';
+import { registerPersonalTokenRoutes } from './account/personal-tokens';
 import { getProductivity } from './account/productivity';
 import { registerPushRoutes } from './account/push';
 import { readUserTimezone } from './account/timezone';
@@ -51,6 +51,7 @@ import {
   verifyGoogleIdentity,
 } from './auth/google';
 import { impersonationStillAuthorized } from './auth/impersonation';
+import { localSignInEnabled, registerLocalSignIn } from './auth/local';
 import { effectivePermissionKeys } from './auth/permissions';
 import { admitGoogleSignIn } from './auth/provision';
 import {
@@ -166,6 +167,7 @@ import {
   savedFiltersApi,
 } from './tasks/customization';
 import { manageParticipants } from './tasks/participants';
+import { registerPersonalTaskRoutes } from './tasks/personal';
 import { managePlacement } from './tasks/placements';
 import { registerReminderRoutes } from './tasks/reminders';
 import {
@@ -288,6 +290,12 @@ app.use('*', async (context, next) => {
   }
   return context.json({ error: 'tenant_configuration_mismatch' }, 503);
 });
+
+registerLocalSignIn(app);
+
+// These two endpoints authenticate only a personal bearer key. Keep them behind
+// the tenant gate and independent of any accompanying browser or proxy identity.
+registerPersonalTaskRoutes(app);
 
 app.use('/api/*', trustedUpstreamIdentity);
 
@@ -717,10 +725,24 @@ app.get('/api/bootstrap', async (context) => {
       impersonation: null,
     });
   }
+  const local = localSignInEnabled(context.env);
+  const unauthenticated = () =>
+    context.json(
+      {
+        error: !local
+          ? 'unauthorized'
+          : context.env.TASKS_LOCAL_SIGNUP === 'enabled'
+            ? 'local_signin_or_signup'
+            : 'local_signin',
+      },
+      401,
+    );
   const envTrusted = usesEnvTrustedUpstream(context.env);
   const token = getCookie(context, SESSION_COOKIE);
-  if (envTrusted ? !context.get('taskIdentity') : !token || !authIsConfigured(context.env)) {
-    return context.json({ error: 'unauthorized' }, 401);
+  if (
+    envTrusted ? !context.get('taskIdentity') : !token || (!local && !authIsConfigured(context.env))
+  ) {
+    return unauthenticated();
   }
   try {
     const trusted = context.get('taskIdentity');
@@ -816,6 +838,7 @@ app.get('/api/bootstrap', async (context) => {
     const features: RuntimeFeatures = resolveRuntimeFeatures(context.env.FEATURE_MODULES);
     return context.json({
       authConfigured: true,
+      ...(local ? { authMode: 'local' } : {}),
       features,
       permissions: permissionRows,
       release: context.env.RELEASE_SHA,
@@ -832,13 +855,14 @@ app.get('/api/bootstrap', async (context) => {
     });
   } catch {
     clearSessionCookies(context);
-    return context.json({ error: 'unauthorized' }, 401);
+    return unauthenticated();
   }
 });
 
 if (tenantProfile.capabilities.portal) app.get('/api/my-work/summary', getMyWorkSummary);
 registerAccountEmailRoutes(app);
-registerMcpTokenRoutes(app);
+registerPersonalTokenRoutes(app, 'mcp');
+registerPersonalTokenRoutes(app, 'api');
 registerNativeSessionRoutes(app);
 registerNativeClientRoutes(app);
 registerReminderRoutes(app);

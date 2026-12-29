@@ -84,6 +84,7 @@ export type AccountPreferences = {
 };
 
 export type Bootstrap = {
+  authMode?: 'local';
   authConfigured: boolean;
   features: RuntimeFeatures;
   permissions: string[];

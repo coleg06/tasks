@@ -78,11 +78,18 @@ function nowSeconds() {
   return Math.floor(Date.now() / 1000);
 }
 
+// Switching sign-in providers must not carry a signed session to the other provider.
+function sessionAudience(env: Env) {
+  return env.TASKS_AUTH_MODE?.trim() === 'local'
+    ? `${BROWSER_SESSION_AUDIENCE}-local`
+    : BROWSER_SESSION_AUDIENCE;
+}
+
 async function encodeSession(env: Env, claims: BrowserSessionClaims) {
   return new SignJWT({ ...claims })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuer(tenantProfile.security.tokenIssuer)
-    .setAudience(BROWSER_SESSION_AUDIENCE)
+    .setAudience(sessionAudience(env))
     .sign(key(env.SESSION_SECRET));
 }
 
@@ -161,7 +168,7 @@ async function readSessionClaims(
 ): Promise<BrowserSessionClaims> {
   const { payload } = await jwtVerify(token, key(env.SESSION_SECRET), {
     algorithms: ['HS256'],
-    audience: BROWSER_SESSION_AUDIENCE,
+    audience: sessionAudience(env),
     issuer: tenantProfile.security.tokenIssuer,
     // Expired evidence may only revoke its own durable family, never authenticate or renew.
     clockTolerance: logoutOnly ? SESSION_ABSOLUTE_SECONDS : 0,

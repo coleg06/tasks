@@ -20,6 +20,9 @@ one process, one database file, no queue, no cache, no external service you did 
 - **Comments, history, audit.** Comments with `@mentions`, a per-task history of every change, and an
   audit log. Edits use optimistic concurrency: an update made against a
   stale version fails with 409 instead of overwriting someone else's change.
+- **Personal API keys.** Use [the task API](docs/TASK_API.md) to count your active assignments,
+  filter for tasks scheduled for today or earlier, or add a task to your Personal project.
+  Create and revoke keys from your account menu. This works with MCP turned off.
 - **AI agents as first-class users.** A built-in `Agent` principal can be assigned work and leave
   comments. Agents reach Tasks through the [MCP endpoint](#use-it-from-an-ai-agent-mcp) or a small
   HTTP API, with read-only or read/write credentials, optional expiry, and idempotency keys on every
@@ -34,6 +37,7 @@ one process, one database file, no queue, no cache, no external service you did 
   than they hold, and the last administrator can't be removed.
 - **Your identity provider.** Sign in with Google, or put the app behind a reverse proxy that
   authenticates users (oauth2-proxy, Authentik, ...) and hands it the email in a header.
+  Self-hosted SQLite also supports local usernames and passwords with optional signup.
 
 ## Try it in five minutes
 
@@ -79,8 +83,17 @@ docker run --rm -v tasks-data:/data --env-file tasks.env tasks node dist/migrate
 docker run --rm -v tasks-data:/data --env-file tasks.env tasks node dist/migrate.js --status
 ```
 
-Compose files for both sign-in modes are in [`examples/`](examples/). The trusted-upstream example
+Compose files for Google and trusted upstream sign-in are in [`examples/`](examples/). The trusted-upstream example
 runs oauth2-proxy in front of the app, and only the proxy publishes a port.
+
+### With local signup
+
+Use the SQLite container behind HTTPS with `TASKS_PUBLIC_ORIGIN` set to the external HTTPS origin,
+a random `SESSION_SECRET` of at least 32 characters and `TASKS_AUTH_MODE=local`. Set
+`TASKS_LOCAL_SIGNUP=enabled` to let visitors create their own accounts. No Google client is needed.
+A signup creates a private Personal project. The first user receives the same access as every
+other signup. Set `TASKS_LOCAL_SIGNUP=disabled` to close registration and keep sign-in available.
+Read [the hosting guide](docs/HOSTING.md#sign-in) before opening registration.
 
 ### Hosting options
 
@@ -167,7 +180,8 @@ The settings you will touch first. Everything else, with defaults, is in
 | `ENVIRONMENT`, `RELEASE_SHA` | Required. `local`, `dev` or `production`; any non-empty build identifier. |
 | `TASKS_DATASTORE=sqlite`, `TASKS_SQLITE_PATH` | Use SQLite at that path. Without them only the adapter-only portable runtime starts. |
 | `TASKS_OBJECT_STORE=filesystem`, `TASKS_OBJECT_STORE_PATH` | Store event assets under that directory. Without them asset routes answer 503. |
-| `TASKS_AUTH_MODE` | `session` (default, Google) or `trusted-upstream` (identity from a proxy header). |
+| `TASKS_AUTH_MODE` | `session` (default, Google), `trusted-upstream` (identity from a proxy header) or `local` (self-hosted SQLite). |
+| `TASKS_LOCAL_SIGNUP` | `enabled` opens registration in local mode. Closed by default. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET` | Required in `session` mode. Use a `SESSION_SECRET` of 32+ random characters. |
 | `TASKS_TRUSTED_UPSTREAM_EMAIL_HEADER`, `TASKS_TRUSTED_UPSTREAM_TRUST=proxy-replaces-headers` | Required in `trusted-upstream` mode; the second is your acknowledgement that only the proxy can reach the app. |
 | `TASKS_PUBLIC_ORIGIN` | Browser-facing origin. Set it behind a TLS-terminating proxy so redirect URIs and the CSRF origin check match. |
@@ -177,15 +191,15 @@ The settings you will touch first. Everything else, with defaults, is in
 | `TASKS_SITE_HOST`, `TASKS_SITE_PORT` | Listen address; default `0.0.0.0:8080`. |
 | `TASKS_SCHEDULER` | `enabled` (default) or `disabled`; runs deadline notifications and log retention in-process. |
 
-**Access fails closed.** With no `TASKS_HOSTED_DOMAIN`, only the initial administrator and users an
+**Google and trusted upstream admission.** With no `TASKS_HOSTED_DOMAIN`, only the initial administrator and users an
 administrator created can sign in. Anyone else is denied and nothing is written for them.
 
 ## Security model
 
-- **Identity.** Google OAuth with PKCE and a signed 12-hour session cookie, or a proxy-supplied email
-  header. Permissions are read from the database on every request; claims in the cookie are never
-  trusted for authorization. A disabled user loses access on their next request.
-- **Browser writes** need a same-origin `Origin` header and a double-submit CSRF token. The
+- **Identity.** Google and local logins use a revocable session with a seven-day idle window
+  and a 30-day absolute limit. Trusted upstream uses a proxy-supplied email header.
+  The database determines permissions on every request. A disabled user loses access on their next request.
+- **Authenticated browser API writes** need a same-origin `Origin` header and a double-submit CSRF token. The
   session cookie is `HttpOnly`, `Secure` and `SameSite=Lax`; the CSRF cookie is `Secure` and
   `SameSite=Strict`. No cross-origin (CORS) access is granted.
 - **Agents** authenticate with a bearer token, plus a gateway secret unless token mode is chosen,
@@ -195,9 +209,8 @@ administrator created can sign in. Anyone else is denied and nothing is written 
   stored links must be http(s).
 - **Responses** carry `nosniff`, `X-Frame-Options: DENY` and a strict referrer policy. A full
   Content-Security-Policy and HSTS belong in your reverse proxy.
-- **What it does not do.** There is no built-in rate limiting (apply it at your proxy), no password
-  login, no server-side session revocation beyond disabling the user, and no multi-replica
-  deployment. In trusted-upstream mode the app trusts the header completely, so it must be reachable
+- **Operating limits.** Run one process per SQLite database. Local signup and login are
+  throttled in memory. Apply per-client limits at your proxy. In trusted-upstream mode the app trusts the header completely, so it must be reachable
   only through the proxy.
 
 Report vulnerabilities privately: see [SECURITY.md](SECURITY.md).
@@ -211,7 +224,7 @@ npm ci
 npm run check               # format, lint, typecheck
 npm test                    # unit, integration and contract tests (includes real workerd D1/R2)
 npm run build               # Worker bundle, self-hosted server, MCP runtime, web UI
-npm run smoke:self-hosted   # boots the built server from empty and checks both sign-in modes
+npm run smoke:self-hosted   # boots the built server from empty and checks all three sign-in modes
 npm run dev                 # Vite dev server for the UI
 ```
 

@@ -115,6 +115,8 @@ describe('SQLite rollback to the actual v1.10.0 migration checker', () => {
       expect(rollbackTo110(db, migrations, backupPath).rolledBack).toHaveLength(
         migrations.filter((m) => m.name >= '0021_').length,
       );
+      expect(() => db.prepare('SELECT * FROM personal_api_keys')).toThrow();
+      expect(() => db.prepare('SELECT * FROM local_accounts')).toThrow();
       expect(() => db.prepare('SELECT * FROM task_placements')).toThrow();
       expect(() => db.prepare('SELECT * FROM task_participants')).toThrow();
       expect(() => db.prepare('SELECT * FROM sprints')).toThrow();

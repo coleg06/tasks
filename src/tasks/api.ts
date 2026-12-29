@@ -778,7 +778,17 @@ export async function getTask(context: AppContext) {
 export async function createTask(context: AppContext) {
   const identity = await requireTasksSession(context);
   if (!identity) return context.json({ error: 'unauthorized' }, 401);
-  const parsed = taskMutationSchema.safeParse(await context.req.json());
+  return createTaskFromInput(context, identity, await context.req.json());
+}
+
+/** Shared mutation path for the application and narrow, authenticated task clients. */
+export async function createTaskFromInput(
+  context: AppContext,
+  identity: TaskIdentity,
+  body: unknown,
+  response: 'task' | 'receipt' = 'task',
+) {
+  const parsed = taskMutationSchema.safeParse(body);
   if (!parsed.success)
     return context.json({ error: 'invalid_task', issues: parsed.error.issues }, 400);
   const [hasPlanning, hasAgile] = await Promise.all([
@@ -1041,6 +1051,7 @@ export async function createTask(context: AppContext) {
     await publishInvalidation(context, 'task', taskKey, input.projectKey);
     scheduleTaskWebhooks(context, taskKey, 'task.created');
   }
+  if (response === 'receipt') return context.json({ key: taskKey }, newlyCreated ? 201 : 200);
   if (placementsEnabled(context.env)) {
     const detail = await loadTaskDetail(context, identity, taskKey);
     return detail

@@ -150,6 +150,63 @@ function mcpClient(base, token) {
   return rpc;
 }
 
+// Check the deployed bundle through its HTTP port, using a freshly registered account.
+async function checkLocalAccount() {
+  const origin = 'https://tasks.example.org';
+  const local = await start({
+    TASKS_AUTH_MODE: 'local',
+    TASKS_LOCAL_SIGNUP: 'enabled',
+    TASKS_PUBLIC_ORIGIN: origin,
+    FEATURE_MODULES: 'tasks,projects',
+    SESSION_SECRET: randomBytes(32).toString('hex'),
+  });
+  try {
+    const headers = { Origin: origin, 'Content-Type': 'application/json' };
+    const signup = await fetch(`${local.base}/auth/local/signup`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        username: 'local-smoke',
+        password: randomBytes(24).toString('hex'),
+        timezone: 'UTC',
+      }),
+    });
+    if (signup.status !== 201) throw Error(`Local signup failed: ${signup.status}`);
+    const cookies = signup.headers.getSetCookie().map((value) => value.split(';')[0]);
+    const csrf = cookies.find((value) => value.includes('_csrf='))?.split('=')[1];
+    if (!csrf) throw Error('Missing CSRF cookie after signup');
+    const browser = { ...headers, Cookie: cookies.join('; '), 'X-CSRF-Token': csrf };
+    const keys = `${local.base}/api/account/api-keys`;
+    const issued = await fetch(keys, {
+      method: 'POST',
+      headers: browser,
+      body: JSON.stringify({ name: 'Smoke', scope: 'read_write', expiresInDays: 1 }),
+    });
+    if (issued.status !== 201) throw Error(`API key issuance failed: ${issued.status}`);
+    const { token, id } = await issued.json();
+    const auth = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    const tasks = `${local.base}/api/personal/v1/tasks`;
+    const created = await fetch(tasks, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ title: 'Personal smoke', dueDate: '2020-01-01' }),
+    });
+    check(created.status === 201, 'a local signup can add a personal task using an API key');
+    const count = await fetch(`${tasks}/count?due=through_today`, { headers: auth });
+    check(
+      count.ok && (await count.json()).count === 1,
+      'the personal count includes the overdue task',
+    );
+    const revoked = await fetch(`${keys}/${id}`, { method: 'DELETE', headers: browser });
+    check(
+      revoked.status === 204 && (await fetch(`${tasks}/count`, { headers: auth })).status === 401,
+      'revoking the API key immediately stops polling',
+    );
+  } finally {
+    await stop(local);
+  }
+}
+
 try {
   // 1. Fail closed: production without any sign-in configuration refuses to start.
   const refusalPort = String(await freePort());
@@ -498,6 +555,7 @@ try {
   } finally {
     await stop(personal);
   }
+  await checkLocalAccount();
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

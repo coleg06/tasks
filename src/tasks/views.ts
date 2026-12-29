@@ -30,18 +30,23 @@ export function normalizeTaskView(value: string | undefined): TaskView {
   return taskViewKeys.includes(value as TaskView) ? (value as TaskView) : 'open';
 }
 
+export const activeTaskSql = "t.status NOT IN ('done', 'cancelled')";
+
 export function taskViewFilter(view: TaskView, today = localDate()) {
-  const active = "t.status NOT IN ('done', 'cancelled')";
   if (view === 'inbox')
     return {
-      sql: `${active} AND p.project_type = 'personal' AND p.personal_owner_user_id = ?`,
+      sql: `${activeTaskSql} AND p.project_type = 'personal' AND p.personal_owner_user_id = ?`,
       assignedToCurrentUser: true,
     };
   if (view === 'today')
-    return { sql: `${active} AND t.due_date <= ?`, assignedToCurrentUser: false, dates: [today] };
+    return {
+      sql: `${activeTaskSql} AND t.due_date <= ?`,
+      assignedToCurrentUser: false,
+      dates: [today],
+    };
   if (view === 'upcoming')
     return {
-      sql: `${active} AND t.due_date >= ? AND t.due_date <= ?`,
+      sql: `${activeTaskSql} AND t.due_date >= ? AND t.due_date <= ?`,
       assignedToCurrentUser: false,
       dates: [today, addLocalDays(today, 6)],
     };

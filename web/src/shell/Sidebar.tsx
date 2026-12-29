@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronsUpDown,
   Folder,
+  KeyRound,
   List,
   ListTodo,
   LockKeyhole,
@@ -34,8 +35,8 @@ import { nestedProjects, ProjectIcon } from '../projects/ProjectCustomizationFie
 import { mergeSearch, useTasksSearch } from '../router';
 import { taskProjectNavigation, taskViewNavigation } from '../search-params';
 import { IntegrationsDialog } from '../tasks/IntegrationsDialog';
-import { McpTokensDialog } from '../tasks/McpTokensDialog';
 import { NativeSessionsDialog } from '../tasks/NativeSessionsDialog';
+import { PersonalTokensDialog } from '../tasks/PersonalTokensDialog';
 import { ProductivityDialog } from '../tasks/ProductivityDialog';
 import { TaskPreferencesDialog } from '../tasks/TaskPreferencesDialog';
 import { DueReminders } from '../tasks/TaskReminders';
@@ -67,7 +68,7 @@ export function Sidebar({
   const matchRoute = useMatchRoute();
   const [createOpen, setCreateOpen] = useState(false);
   const [nativeOpen, setNativeOpen] = useState(false);
-  const [mcpOpen, setMcpOpen] = useState(false);
+  const [tokenDialog, setTokenDialog] = useState<'api' | 'mcp' | null>(null);
   const [productivityOpen, setProductivityOpen] = useState(false);
   const [integrationsOpen, setIntegrationsOpen] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
@@ -92,6 +93,8 @@ export function Sidebar({
     ) ?? false;
   const canViewEvents =
     features.events && (bootstrap.data?.permissions.includes('events.view') ?? false);
+  const canManageTokens =
+    canViewTasks && tenantProfile.tasks.apiMode === 'legacy' && !bootstrap.data?.impersonation;
   const canAdminister = canManage && tenantProfile.tasks.userAdministration;
   const hasPreferences = tenantProfile.tasks.accountPreferences && (canViewTasks || canViewEvents);
   // A divider separates Sign out from other items; alone in the menu it separates nothing.
@@ -337,7 +340,7 @@ export function Sidebar({
             <Avatar email={user?.email} name={displayName} photoUrl={user?.photo_url} />
             <span className="account-identity">
               <strong>{displayName}</strong>
-              <small>{user?.email}</small>
+              <small>{bootstrap.data?.authMode === 'local' ? 'Local account' : user?.email}</small>
             </span>
             <ChevronsUpDown aria-hidden="true" />
           </DropdownMenu.Trigger>
@@ -358,14 +361,20 @@ export function Sidebar({
                   </Link>
                 </DropdownMenu.Item>
               ) : null}
-              {canViewTasks && tenantProfile.agent.enabled && !bootstrap.data?.impersonation ? (
-                <DropdownMenu.Item className="menu-item" onSelect={() => setMcpOpen(true)}>
+              {canManageTokens ? (
+                <DropdownMenu.Item className="menu-item" onSelect={() => setTokenDialog('api')}>
+                  <span className="menu-item-icon">
+                    <KeyRound aria-hidden="true" />
+                  </span>
+                  <span className="menu-item-label">API keys</span>
+                </DropdownMenu.Item>
+              ) : null}
+              {canManageTokens && tenantProfile.agent.enabled ? (
+                <DropdownMenu.Item className="menu-item" onSelect={() => setTokenDialog('mcp')}>
                   MCP tokens
                 </DropdownMenu.Item>
               ) : null}
-              {canViewTasks &&
-              tenantProfile.tasks.apiMode === 'legacy' &&
-              !bootstrap.data?.impersonation ? (
+              {canManageTokens ? (
                 <DropdownMenu.Item className="menu-item" onSelect={() => setNativeOpen(true)}>
                   App sessions
                 </DropdownMenu.Item>
@@ -439,7 +448,13 @@ export function Sidebar({
         <CreateProjectDialog onOpenChange={setCreateOpen} open={createOpen} />
       ) : null}
       {nativeOpen ? <NativeSessionsDialog onOpenChange={setNativeOpen} /> : null}
-      {mcpOpen ? <McpTokensDialog open={mcpOpen} onOpenChange={setMcpOpen} /> : null}
+      {canManageTokens && tokenDialog ? (
+        <PersonalTokensDialog
+          key={`${user?.email}:${tokenDialog}`}
+          kind={tokenDialog}
+          onOpenChange={() => setTokenDialog(null)}
+        />
+      ) : null}
       <ProductivityDialog
         key={user?.email}
         account={user?.email ?? ''}

@@ -1,11 +1,13 @@
 import { LogIn, Menu } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { tenantProfile } from '../../../shared/tenant-profile';
+import { ApiError } from '../api/client';
 import { embedSessionExpired, isFramed, notifyEmbedSessionExpired } from '../api/embed';
 import { useBootstrap, useStopAdminImpersonation } from '../api/queries';
 import { useRealtimeSync } from '../api/useRealtimeSync';
 import { useOfflineSync } from '../offline/useOfflineSync';
 import { QuickAddDialog } from '../tasks/QuickAddDialog';
+import { LocalSignIn } from './LocalSignIn';
 import { Sidebar } from './Sidebar';
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -100,6 +102,17 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   if (!signedIn) {
+    if (bootstrap.error instanceof ApiError) {
+      const { code } = bootstrap.error;
+      if (code === 'local_signin' || code === 'local_signin_or_signup')
+        return <LocalSignIn allowSignup={code === 'local_signin_or_signup'} />;
+      if (code === 'local_auth_unavailable')
+        return (
+          <div className="tasks-signin" role="alert">
+            Sign-in is temporarily unavailable.
+          </div>
+        );
+    }
     return (
       <div className="tasks-signin">
         <div>

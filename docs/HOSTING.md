@@ -89,7 +89,8 @@ Requires Node 24 or newer (the image uses Node 24; `node:sqlite` is built in, no
 | `TASKS_SCHEDULER` | `enabled` (default) or `disabled`. |
 | `TASKS_SITE_HOST`, `TASKS_SITE_PORT` | Listen address, default `0.0.0.0:8080`. |
 | `SESSION_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Required by the default Google session sign-in (see [Sign-in](#sign-in)). With `ENVIRONMENT=production` startup exits non-zero, before binding a port or opening any file, if any is missing or blank (the error names only the variables). In other environments the server starts but `/readyz` stays 503. Portable and adapter-only modes are unchanged. |
-| `TASKS_AUTH_MODE`, `TASKS_TRUSTED_UPSTREAM_*` | Select and configure proxy-header sign-in instead of Google (see [Sign-in](#sign-in)). |
+| `TASKS_AUTH_MODE`, `TASKS_TRUSTED_UPSTREAM_*` | Select Google, proxy-header or local sign-in (see [Sign-in](#sign-in)). |
+| `TASKS_LOCAL_SIGNUP` | `enabled` allows anyone to register a local username and password in local mode. Omit or set to `disabled` to allow only existing accounts to sign in. |
 | `TASKS_PUBLIC_ORIGIN` | Browser-facing origin (`https://tasks.example.org`). Used for the OAuth redirect URI, the CSRF origin check and links in email. Default: the origin of each request, which is wrong behind a TLS-terminating proxy. |
 | `TASKS_HOSTED_DOMAIN` | Restrict sign-in and invitations to one email domain. No default. |
 | `TASKS_INITIAL_ADMIN_EMAIL` | The first administrator: granted every permission at first sign-in. No default. |
@@ -116,18 +117,19 @@ TASKS_DATASTORE=sqlite TASKS_SQLITE_PATH=/data/tasks.db node dist/migrate.js --s
 The shipped migrations seed the single tenant described by the build's tenant profile
 (`migrations/0017_tenant_configuration.sql`; the default profile is neutral, with no administrator
 and no domain). A deployment with a different profile edits that seed before its first migration, as
-for D1. No administrator is seeded: name the first one with `TASKS_INITIAL_ADMIN_EMAIL`.
+for D1. For Google or proxy sign-in, use `TASKS_INITIAL_ADMIN_EMAIL` to name the first administrator. Local signup never grants administrator access.
 
 ### Sign-in
 
-Choose one mode with `TASKS_AUTH_MODE` (default `session`). The application never stores passwords.
+Choose one mode with `TASKS_AUTH_MODE` (default `session`).
 
 | Mode | Settings | Behavior |
 | --- | --- | --- |
 | `session` (default) | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET` | Google OAuth with PKCE; signed session cookie. Register `<TASKS_PUBLIC_ORIGIN>/auth/callback` as the redirect URI. `TASKS_HOSTED_DOMAIN`, when set, is sent to Google as `hd` and enforced on the verified email. |
 | `trusted-upstream` | `TASKS_TRUSTED_UPSTREAM_EMAIL_HEADER` (required), `TASKS_TRUSTED_UPSTREAM_TRUST=proxy-replaces-headers` (required acknowledgement), `TASKS_TRUSTED_UPSTREAM_NAME_HEADER` (optional) | Identity is the email in that request header, set by a reverse proxy that authenticates users (oauth2-proxy, Authentik forward auth). The user is created on first sight, joins the workspace, and receives the same grants as a Google sign-in. Session cookies and `/auth/login` are disabled. Browser writes still need the CSRF cookie and header. |
+| `local` (self-hosted SQLite only) | `SESSION_SECRET`, HTTPS `TASKS_PUBLIC_ORIGIN`, optional `TASKS_LOCAL_SIGNUP=enabled` | Username and password with the same signed browser sessions as Google sign-in. [Set up local accounts](#local-accounts). |
 
-Admission: a person unknown to the database is created at sign-in only when `TASKS_HOSTED_DOMAIN` is set and the address is in it, or the address is `TASKS_INITIAL_ADMIN_EMAIL`; otherwise they are denied (Google: redirected with `auth=failed`; trusted-upstream: 403 `access_denied`) and nothing is written. Users an administrator created in advance can always sign in. This holds in both modes.
+With Google or a trusted proxy, a person unknown to the database is created at sign-in only when `TASKS_HOSTED_DOMAIN` is set and the address is in it, or the address is `TASKS_INITIAL_ADMIN_EMAIL`; otherwise they are denied (Google: redirected with `auth=failed`; trusted-upstream: 403 `access_denied`) and nothing is written. Users an administrator created in advance can always sign in. This holds in both modes.
 
 Fail-closed rules: an unknown `TASKS_AUTH_MODE`, or a trusted-upstream mode missing its header name or
 acknowledgement, stops startup under `ENVIRONMENT=production` (naming only the variables) and makes every
@@ -148,14 +150,47 @@ Generate `SESSION_SECRET` yourself (`openssl rand -hex 32`; all runtimes require
 production start fails until you do. Use a random, private value; a published secret lets anyone
 forge session signatures.
 
+### Local accounts
+
+Use a dedicated SQLite database with the default legacy profile, the neutral migrations through
+`0037_local_accounts.sql` or later, and a single Node server. Configure `SESSION_SECRET` through
+your secret store. Set these non-secret variables and serve the site over HTTPS.
+
+```text
+TASKS_AUTH_MODE=local
+TASKS_PUBLIC_ORIGIN=https://tasks.example.org
+TASKS_LOCAL_SIGNUP=enabled
+FEATURE_MODULES=tasks,projects
+```
+
+Open the site and choose **Create an account**. Usernames are case-insensitive, start with an ASCII
+letter or digit and contain 3–32 letters, digits, dots, hyphens or underscores. Passwords accept
+15–256 Unicode characters after NFC normalization. The browser supplies its timezone on signup
+and the server defaults to UTC. A new user gets a private Personal project and the
+`tasks.personal` and `tasks.comment` permissions. There is no special first user. Each account
+has its own randomly generated internal address under `local.invalid`. Registration accepts no
+email address, does not link to existing users and never applies `TASKS_INITIAL_ADMIN_EMAIL`.
+Local mode rejects a configured hosted domain and disables Google and embedded sign-in.
+
+Setting `TASKS_LOCAL_SIGNUP=disabled` and restarting closes registration. Existing users keep
+their accounts. There is no email recovery or password reset flow. Use a password manager,
+protect the SQLite file and include it in your backups. Changing authentication mode invalidates
+browser sessions across providers and does not transfer accounts.
+
+The server stores a salted scrypt verifier per user. The login and registration routes require a
+same-origin JSON POST. Across the single process, each five-minute window allows up to eight
+attempts per username, 20 signup attempts and 120 attempts overall, with at most two simultaneous
+password checks. Excess attempts return 429. These limits reset on restart. Apply additional
+per-client limits at the reverse proxy before opening registration to the internet.
+
 ### Browser session lifetime and logout
 
-Google sign-in creates a signed browser session backed by `browser_sessions` in the configured
+Google or local sign-in creates a signed browser session backed by `browser_sessions` in the configured
 SQLite or D1 database. Its idle window is seven days. Successful authorized browser API activity
 renews the window at most once an hour, up to a fixed **30 days from the original sign-in**.
 The original authentication time is retained through every renewal. This hourly renewal interval
 means the remaining idle window can be up to one hour shorter than seven days. At the absolute
-limit, or after the idle window expires, the person must sign in with Google again. Google identity
+limit, or after the idle window expires, the person must sign in again. Google identity
 verification is unchanged; the app does not request or store Google refresh tokens.
 
 The browser cookie is first-party, `HttpOnly`, `Secure`, `SameSite=Lax`, scoped to `/`, and has
@@ -404,12 +439,11 @@ the same assertions on workerd D1 and on `node:sqlite`:
 - Event assets are read into memory on download; the filesystem store is meant for small files.
   Uploads are limited to PNG, JPEG, WebP and PDF up to 50 MB, and every `/api` request body to 1 MiB
   (50 MiB plus form overhead for an upload), checked before the body is parsed.
-- **No rate limiting.** Apply request limits at your reverse proxy or in front of the Worker.
+- Apply request limits at your reverse proxy or in front of the Worker. The built-in local sign-in limits cover only login and registration.
 - Browser sessions require durable SQLite/D1 state and database availability; see
   [Browser session lifetime and logout](#browser-session-lifetime-and-logout).
-- **Sign-in is Google or a trusted proxy.** See [Sign-in](#sign-in). This mode adds no passwords and
-  no other identity provider; a different provider means supplying a tenant adapter
-  (`src/runtime/tenant-adapters.ts`).
+- See [Sign-in](#sign-in) for Google, trusted proxy and local accounts. Other providers need
+  a tenant adapter (`src/runtime/tenant-adapters.ts`).
 - Postgres: not supported.
 
 ### What Postgres would take

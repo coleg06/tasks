@@ -80,6 +80,33 @@ describe('application mount', () => {
     expect(container.querySelector('a[href^="/auth/login?returnTo="]')).not.toBeNull();
   });
 
+  it('offers only the enabled local sign-in and registration controls', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === '/auth/local/signup')
+          return Response.json({ error: 'username_taken' }, { status: 409 });
+        return Response.json({ error: 'local_signin_or_signup' }, { status: 401 });
+      }),
+    );
+    root = mount(container);
+    await settle(() => container.textContent?.includes('Create an account') ?? false);
+    expect(container.querySelector('a[href^="/auth/login"]')).toBeNull();
+    expect(container.querySelector('input[autocomplete="current-password"]')).not.toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('.local-switch')?.click());
+    expect(container.querySelector('input[autocomplete="new-password"]')).not.toBeNull();
+    const form = container.querySelector<HTMLFormElement>('form[action="/auth/local/signup"]');
+    if (!form) throw new Error('Local signup form missing');
+    const username = form.querySelector<HTMLInputElement>('[name="username"]');
+    const password = form.querySelector<HTMLInputElement>('[name="password"]');
+    if (!username || !password) throw new Error('Local signup fields missing');
+    username.value = 'example';
+    password.value = crypto.randomUUID();
+    act(() => form.requestSubmit());
+    await settle(() => container.textContent?.includes('That username is taken') ?? false);
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+  });
+
   it('shows a retryable task-service error instead of an empty list', async () => {
     let taskAttempts = 0;
     vi.stubGlobal(

@@ -1,18 +1,70 @@
 # Task HTTP API
 
-Tasks has three HTTP surfaces over the same data. This guide describes what each one accepts and
-returns in this source tree; the code in `src/tasks/api.ts`, `src/shared/schemas.ts` and
+Tasks offers several HTTP APIs over the same data. This guide describes what each one accepts and
+returns in this source tree; the code in `src/tasks/api.ts`, `src/tasks/personal.ts`, `src/shared/schemas.ts` and
 `src/task-service/api.ts` is the reference. There is no OpenAPI document, and nothing here is a
 promise of a stable contract beyond what is stated for the task-service API.
 
 | Surface | Path | Who calls it | Authentication |
 | --- | --- | --- | --- |
-| Application API | `/api/tasks`, `/api/projects`, ... | The web UI | Session cookie (Google sign-in) or the proxy's identity header, plus CSRF proof for writes |
+| Personal API | `/api/personal/v1/tasks`, `/api/personal/v1/tasks/count` | Personal scripts and counters | A personal API key in the bearer header |
+| Application API | `/api/tasks`, `/api/projects`, ... | The web UI | Session cookie (Google or local sign-in) or the proxy's identity header, plus CSRF proof for writes |
 | Agent API | `/api/agent/v1/...` | Scripts and AI agents | Gateway secret header plus bearer token |
 | Task-service API | `/api/task-service/v1/...` | Integrations | Same as the application API |
 
 Bodies and responses are JSON. Errors are `{"error": "<code>"}` with an HTTP status, sometimes with
 `issues` (validation details) or the current task (conflicts).
+
+## Personal API
+
+On a SQLite or D1 installation with migration 0038, sign in and choose **API keys** in the
+account menu. Name a key, choose **Count only** or **Count and create**, set its lifetime
+(1–365 days, default 90) and select **Create key**. Save the key immediately in your client's
+secret store. Only the hash is retained. Use a separate key for each integration. Revoke it
+from the same menu to end access on the next request.
+
+Send `Authorization: Bearer YOUR_KEY` over HTTPS. Use the origin shown under **How to connect**.
+Keep the key out of URLs. The two routes below require the key even when the caller has a
+browser session. A key cannot list task details, edit existing tasks, administer keys, or call
+the Agent API. MCP can stay disabled. The portable adapter-only profile has no personal API.
+
+| Request | Result |
+| --- | --- |
+| `GET /api/personal/v1/tasks/count` | `200` with `{"count":7}` for all unfinished tasks assigned to you, including undated and future tasks |
+| `GET /api/personal/v1/tasks/count?due=through_today` | `200` with `{"count":3}` for the subset scheduled for today or earlier |
+| `POST /api/personal/v1/tasks` | `201` with the new task's `{"key":"TASK-DA6B26E632EB"}`. Requires **Count and create**. |
+
+Both counts exclude completed, cancelled and archived tasks, archived projects, and tasks you
+cannot see. The count covers every matching task, even beyond the application's 500-row list
+limit. The filter compares the scheduled date (`dueDate`) to your saved local calendar date
+(UTC by default). The separate hard deadline (`deadlineDate`) does not affect this count.
+Only the filter shown above is accepted.
+
+To create a task, send JSON. Only `title` is required. You may also provide `description`,
+`priority` and `dueDate` as defined below. For example, a client can send this request.
+
+```http
+POST /api/personal/v1/tasks HTTP/1.1
+Authorization: Bearer YOUR_KEY
+Content-Type: application/json
+Idempotency-Key: calendar-2027-01-15
+
+{"title":"Check the calendar","dueDate":"2027-01-15","priority":"medium"}
+```
+
+Tasks start as `not_started` in your private Personal project and are assigned to you.
+Other fields, including assignee and project overrides, return `400`. To retry the same request
+safely, supply an optional `Idempotency-Key` of 8–128 letters, digits, dots, colons, underscores
+or hyphens. Within seven days the same account, method, path, key and request bytes replay
+the receipt. A conflicting request or an in-progress operation returns `409`.
+
+An invalid, expired or revoked key returns `401`. Disabling an owner permanently revokes their
+keys. A count-only key cannot create tasks (`403`). Current account permissions still apply.
+The account menu uses `GET` and `POST /api/account/api-keys` and
+`DELETE /api/account/api-keys/:id`. Creation takes `name`, optional `scope` (`read` by default
+or `read_write`) and optional `expiresInDays`. There is a limit of 32 active keys per account.
+These routes require the owner's browser login, with the application CSRF checks for changes.
+They are unavailable during impersonation.
 
 ## Task fields
 

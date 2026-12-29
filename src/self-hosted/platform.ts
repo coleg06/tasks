@@ -172,6 +172,13 @@ export function missingIdentityVariables(source: NodeJS.ProcessEnv | Env): strin
   // Google or session-secret variables; an unknown mode is reported rather than guessed.
   const modeSettings = source as Pick<Env, 'TASKS_AUTH_MODE'> &
     Parameters<typeof authModeProblems>[0];
+  if (configuredAuthMode(modeSettings) === 'local') {
+    const missing = authModeProblems(modeSettings);
+    if (!sessionSecretIsConfigured(source.SESSION_SECRET)) missing.push('SESSION_SECRET');
+    if (!source.TASKS_PUBLIC_ORIGIN?.trim().startsWith('https://'))
+      missing.push('TASKS_PUBLIC_ORIGIN');
+    return missing;
+  }
   if (configuredAuthMode(modeSettings) !== 'session') return authModeProblems(modeSettings);
   return SESSION_IDENTITY_VARIABLES.filter((name) => {
     const value = values[name];

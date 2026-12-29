@@ -5,11 +5,14 @@ import { serve } from '@hono/node-server';
 import { tenantProfile } from '../../shared/tenant-profile';
 import { app } from '../app';
 import type { Env } from '../env';
+import { configuredAuthMode } from '../identity/auth-mode';
 import { mcpConfigurationProblems } from '../mcp/config';
 import { runScheduledJob, scheduledJobs } from '../platform/jobs';
 import { Scheduler } from '../platform/scheduler';
 import { SseHub } from '../realtime/sse-hub';
+import { tenantRuntimeAdapters } from '../runtime/tenant-adapters';
 import { profileConfigurationProblems } from '../tenancy/configuration';
+import { createLocalAccounts } from './local-accounts';
 import { missingIdentityVariables, openSelfHostedPlatform, parsePlatformConfig } from './platform';
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -144,6 +147,18 @@ export async function startSelfHostedServer(
   const hostname = source.TASKS_SITE_HOST?.trim() || '0.0.0.0';
   const port = boundedPort(source.TASKS_SITE_PORT);
   const config = parsePlatformConfig(source);
+  const local = configuredAuthMode(baseEnv) === 'local';
+  if (
+    local &&
+    (!config ||
+      tenantProfile.tasks.apiMode !== 'legacy' ||
+      tenantRuntimeAdapters.browserAuthentication !== 'session-cookie')
+  ) {
+    throw new Error('TASKS_AUTH_MODE=local requires the SQLite session-cookie application');
+  }
+  if (local && (source.TASKS_HOSTED_DOMAIN?.trim() || tenantProfile.identity.hostedDomain)) {
+    throw new Error('TASKS_AUTH_MODE=local does not support a hosted domain');
+  }
   const missingIdentity = config ? missingIdentityVariables(source) : [];
   if (config && baseEnv.ENVIRONMENT === 'production' && missingIdentity.length > 0) {
     throw new Error(`Missing required identity configuration: ${missingIdentity.join(', ')}`);
@@ -173,6 +188,7 @@ export async function startSelfHostedServer(
     ];
   }
   const env = platform ? ({ ...baseEnv, ...platform.bindings } as Env) : baseEnv;
+  if (local && !missingIdentity.length) env.LOCAL_ACCOUNTS = createLocalAccounts(env.DB);
   const realtime = new SseHub();
   env.REALTIME_HUB = realtime;
   const scheduler =

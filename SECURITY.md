@@ -6,7 +6,7 @@ Please report suspected vulnerabilities privately, through the repository's priv
 reporting (GitHub Security Advisories), not through a public issue or pull request. Include:
 
 - the version (`PUBLIC-SOURCE.json`) and the deployment shape (Cloudflare Workers or self-hosted),
-- the sign-in mode in use (`session` or `trusted-upstream`), and
+- the sign-in mode in use (`session`, `trusted-upstream` or `local`), and
 - the steps to reproduce, ideally a request or a failing test.
 
 ## Security model in brief
@@ -14,18 +14,20 @@ reporting (GitHub Security Advisories), not through a public issue or pull reque
 - **Identity.** Google OAuth (authorization code with PKCE; the email must be verified and, when
   configured, in `TASKS_HOSTED_DOMAIN`) issuing a signed session cookie with a seven-day idle window
   and a fixed 30-day limit from sign-in, or an email header
-  from a reverse proxy you operate (`TASKS_AUTH_MODE=trusted-upstream`). The application stores no
-  passwords.
+  from a reverse proxy you operate (`TASKS_AUTH_MODE=trusted-upstream`). The optional self-hosted
+  SQLite mode `TASKS_AUTH_MODE=local` uses the same session lifetime and stores a salted scrypt
+  password hash. Local accounts have internal identifiers that do not establish email ownership.
+  Registration requires explicit opt-in. It never links to an existing email account.
 - **Authorization.** Permissions and project membership are read from the database on every
   request. The session cookie carries only an identity; claims in it are never used to authorize.
   Disabling a user takes effect on their next request. Impersonation ("view as") is re-authorized on
   every request and can never grant more permission than the impersonator holds. It is never renewed,
   lasts at most twelve hours, and cannot outlive the actor session. Stopping it revokes the
   impersonated cookie and restores the actor’s original session deadlines.
-- **Admission fails closed.** An address unknown to the database is created at sign-in only when it
+- **Google and trusted upstream admission.** An address unknown to the database is created at sign-in only when it
   is in `TASKS_HOSTED_DOMAIN` or is `TASKS_INITIAL_ADMIN_EMAIL`. The built-in `Agent` principal can
   never sign in as a person.
-- **Browser requests.** A write that carries browser credentials needs a same-origin `Origin`
+- **Browser requests.** An authenticated browser API write needs a same-origin `Origin`
   header and a double-submit CSRF token. Cross-origin (CORS) access is not granted. The session
   cookie is `HttpOnly`, `Secure` and `SameSite=Lax`.
 - **Session state.** Browser cookies require a matching, unexpired, non-revoked row in SQLite/D1.
@@ -35,8 +37,11 @@ reporting (GitHub Security Advisories), not through a public issue or pull reque
   cookies require a fresh sign-in after migration `0022_browser_sessions.sql`. Google identity
   verification is unchanged and no Google refresh token is stored. A versioned browser JWT audience
   prevents older stateless binaries from accepting new cookies without enforcing their revocations.
-- **Agents.** `/mcp` and `/api/agent/v1` require a gateway secret and a per-client bearer token,
-  compared in constant time. A credential is `read` or `read_write` and may expire; write requests
+- **Personal API keys.** The server stores only a hash of each key. The API checks the current
+  owner and permissions, expiry, revocation and scope. A read-only key can only count the
+  owner's active assignments. A read-and-write key can also add tasks to their Personal project.
+  Revoke unused keys in the account menu.
+- **Agents.** `/mcp` and `/api/agent/v1` use a bearer token and, in the default mode, a gateway secret. A credential is `read` or `read_write` and may expire; write requests
   carry idempotency keys and (for updates) an expected version.
 - **Input handling.** SQL is parameterized, request bodies are size-limited before parsing, uploads
   are restricted to PNG, JPEG, WebP and PDF up to 50 MB and are always served as attachments,
@@ -46,7 +51,8 @@ reporting (GitHub Security Advisories), not through a public issue or pull reque
 
 ## What it does not provide
 
-- **No rate limiting** and no account lockout. Put limits on your reverse proxy.
+- **No general rate limiter.** Local login and signup have per-process throttling.
+  Apply client-specific limits at your proxy and plan for storage growth before opening signup.
 - **No full Content-Security-Policy and no HSTS.** Set both at the proxy, which knows your origin.
 - **No cancellation of requests already authorized.** Logout and account disabling reject subsequent
   session checks; work authorized before revocation may finish.

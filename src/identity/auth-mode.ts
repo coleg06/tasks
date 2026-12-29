@@ -9,6 +9,7 @@ const HEADER_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 type AuthModeEnv = Pick<
   Env,
   | 'TASKS_AUTH_MODE'
+  | 'TASKS_LOCAL_SIGNUP'
   | 'TASKS_TRUSTED_UPSTREAM_EMAIL_HEADER'
   | 'TASKS_TRUSTED_UPSTREAM_NAME_HEADER'
   | 'TASKS_TRUSTED_UPSTREAM_TRUST'
@@ -19,12 +20,13 @@ export type TrustedUpstreamSettings = {
   readonly nameHeader: string | null;
 };
 
-/** `session` (default), `trusted-upstream`, or `invalid` for any other configured value. */
+/** Unknown modes never fall back to Google. */
 export function configuredAuthMode(
   env: Pick<Env, 'TASKS_AUTH_MODE'>,
-): 'session' | 'trusted-upstream' | 'invalid' {
+): 'session' | 'local' | 'trusted-upstream' | 'invalid' {
   const value = (env.TASKS_AUTH_MODE ?? '').trim();
   if (value === '' || value === 'session') return 'session';
+  if (value === 'local') return 'local';
   return value === 'trusted-upstream' ? 'trusted-upstream' : 'invalid';
 }
 
@@ -46,9 +48,10 @@ export function trustedUpstreamSettings(env: AuthModeEnv): TrustedUpstreamSettin
 
 /** True when browsers are authenticated by proxy headers rather than a signed session cookie. */
 export function usesEnvTrustedUpstream(env: AuthModeEnv): boolean {
+  const mode = configuredAuthMode(env);
   return (
     tenantRuntimeAdapters.browserAuthentication === 'session-cookie' &&
-    configuredAuthMode(env) !== 'session'
+    (mode === 'trusted-upstream' || mode === 'invalid')
   );
 }
 
@@ -58,6 +61,10 @@ export function usesEnvTrustedUpstream(env: AuthModeEnv): boolean {
  */
 export function authModeProblems(env: AuthModeEnv): string[] {
   const mode = configuredAuthMode(env);
+  if (mode === 'local')
+    return ['enabled', 'disabled', ''].includes(env.TASKS_LOCAL_SIGNUP ?? '')
+      ? []
+      : ['TASKS_LOCAL_SIGNUP'];
   if (mode === 'session') return [];
   if (mode === 'invalid') return ['TASKS_AUTH_MODE'];
   const problems: string[] = [];

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.21.0
+
+- Self-hosted SQLite installations can opt into username and password sign-in and open registration. A new account starts with a private Personal project and no shared project or administrator access.
+- Create, expire and revoke personal API keys from the account menu. Read-only keys count active assignments, optionally through today in your time zone. Read-and-write keys can also add tasks to your Personal project.
+- Apply migrations 0037 and 0038 before enabling the new features. Existing sign-in modes remain the defaults for their deployments.
+
 ## 1.20.1
 
 - Ensure assigning roles or granting access to an active user who has not signed in yet also adds their tenant workspace membership so workspace-scoped notifications, pickers, and per-task participants recognize them immediately.
