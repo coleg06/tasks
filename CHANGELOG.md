@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.23.0
+
+- Use a new **Read tasks** API key to list your unfinished assignments with due dates, descriptions and links. Apply migration 0039. Existing keys retain their permissions.
+- Subscribe to live assignment counts on self-hosted servers. A count-only key works without disclosing the names or contents of tasks.
+- Sign in to the iPhone app with a local account when the operator enables native access. Review and approve the connection before returning to the app.
+- Choose **Install on Mac** from your account menu to launch the Tasks web app in its own window.
+
 ## 1.22.0
 
 - Build a standalone browser demo from the public source. The task interface and API run in the tab with fictional projects and a temporary SQLite database. Try four read-only MCP tools against the shared projects.

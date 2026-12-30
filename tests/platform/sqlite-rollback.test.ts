@@ -13,6 +13,34 @@ import {
 import { effectiveMigrationsDirectory } from '../support/migrations';
 
 describe('SQLite rollback to the actual v1.10.0 migration checker', () => {
+  it('keeps both existing key types free of task content access when upgrading from 0038', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      const migrations = readMigrations(effectiveMigrationsDirectory());
+      runMigrations(
+        db,
+        migrations.filter((m) => m.name < '0039_'),
+      );
+      db.exec("INSERT INTO users (email) VALUES ('dashboard@example.org')");
+      for (const scope of ['read', 'read_write']) {
+        db.prepare(`INSERT INTO personal_api_keys(id,user_id,name,token_hash,scope,created_at,expires_at)
+        SELECT ?,id,'Existing',?,?,1,2 FROM users WHERE email='dashboard@example.org'`).run(
+          scope,
+          scope,
+          scope,
+        );
+      }
+      runMigrations(db, migrations);
+      expect(
+        db.prepare('SELECT scope,read_tasks FROM personal_api_keys ORDER BY scope').all(),
+      ).toEqual([
+        { scope: 'read', read_tasks: 0 },
+        { scope: 'read_write', read_tasks: 0 },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
   it('pins the unmodified checker from v1.10.0 commit 8c84b1d', () => {
     expect(
       createHash('sha256')

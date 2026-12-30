@@ -154,6 +154,17 @@ describe('application mount', () => {
   });
 
   it('renders the shell and a task row for a signed-in user', async () => {
+    vi.stubGlobal('isSecureContext', true);
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (Macintosh)',
+      maxTouchPoints: 0,
+      onLine: true,
+    });
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -340,12 +351,15 @@ describe('application mount', () => {
     );
     expect(versionLine?.title).toContain('638b9a6f0e1d2c3b4a5968778695a4b3c2d1e0f9');
 
-    // Radix portals to document.body and locks interaction outside the menu;
-    // leaving it open would follow this test into the next one.
+    const install = actions.find((action) => action.textContent === 'Install on Mac');
+    expect(install).toBeInstanceOf(HTMLElement);
+    await act(async () => (install as HTMLElement).click());
+    await settle(() => document.querySelector('[role="dialog"]') !== null);
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('File → Add to Dock');
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
-    await settle(() => document.querySelector(portalSelector) === null);
+    await settle(() => document.querySelector('[role="dialog"]') === null);
     // The list must not be letterboxed — the original complaint.
     expect(container.querySelector('[style*="max-width"]')).toBeNull();
   });

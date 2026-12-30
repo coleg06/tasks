@@ -23,6 +23,14 @@ export const guides: Guide[] = [
         text: 'Use the sign-in option on your Tasks site. If you see Create an account, you can register with a username and password. Choose at least 15 characters for your password and save it somewhere safe. Local accounts have no email password reset.',
       },
       {
+        heading: 'Sign in on iPhone',
+        text: 'Add your workspace web address in the Tasks app and choose Sign in. On sites with local sign-in, use your existing username and password or create an account if registration is open. Check the account shown and choose Connect app. No desktop sign-in is needed. If native access is unavailable, ask the site administrator to enable it or open the workspace in the in-app browser.',
+      },
+      {
+        heading: 'Install on Mac',
+        text: 'Open your workspace in a browser on your Mac. Choose Install on Mac in the account menu to open Tasks from your Dock in its own window. In Safari on macOS Sonoma or later, you can also use File → Add to Dock.',
+      },
+      {
         heading: 'Make your first task',
         text: portable
           ? 'Choose New task or press C in the task list. Enter a short title, choose a project you can edit and assign the task to yourself. Set the due date to today, then save.'
@@ -187,12 +195,11 @@ export const guides: Guide[] = [
     slug: 'api',
     group: 'API and agents',
     title: 'Personal API',
-    intro:
-      'Read your unfinished task count or add a private task from a widget, shortcut or script.',
+    intro: 'Show a task list or live count on a dashboard, or add a private task from a shortcut.',
     sections: [
       {
         heading: 'Create a key',
-        text: 'Open your account menu and choose API keys. Name the app, choose Count only or Count and create, and set an expiry of 1 to 365 days. Choose Create key and save it immediately. The full key is shown once. Use the same site that issued it. These keys cannot list, edit or delete tasks.',
+        text: 'Open your account menu and choose API keys. Give each integration its own key. Choose Count only for a badge, Read tasks for a dashboard with titles and descriptions, or Count and create for quick capture. Set an expiry of 1 to 365 days and choose Create key. Save it immediately in the app’s credential store. Keep it out of URLs and shared browser code. Never give a widget your workspace password.',
       },
       {
         heading: 'Count your tasks',
@@ -207,6 +214,18 @@ export const guides: Guide[] = [
           'GET /api/personal/v1/tasks/count?due=through_today\nAuthorization: Bearer YOUR_KEY\n\n200 OK\n{"count":3}',
       },
       {
+        heading: 'List your assignments',
+        text: 'Create a new Read tasks key. Other keys cannot read task contents. The list uses the same visibility and optional due=through_today filter as the count. It sorts by due date, undated last, then by priority. The total count includes all matches. Choose a limit from 1 to 200 (default 50). For each next page, send offset equal to nextOffset until it is null. A Read tasks key cannot change tasks.',
+        example:
+          'GET /api/personal/v1/tasks?limit=50&offset=0\nAuthorization: Bearer YOUR_KEY\n\n200 OK\n{"count":1,"tasks":[{"key":"T-1","title":"Review the draft","description":"","status":"not_started","priority":"high","dueDate":null,"url":"https://tasks.example.org/?task=T-1&view=open"}],"nextOffset":null}',
+      },
+      {
+        heading: 'Stream a live count',
+        text: 'If the API reference lists the stream, use a Count only key in a client that supports authorization headers and server-sent events. A single connection can feed several widgets. Each count event replaces the previous count. The stream sends no task details. Reconnect with backoff after disconnects. Fall back to polling the count if streaming is unavailable. The same optional due filter works here.',
+        example:
+          'GET /api/personal/v1/tasks/count/stream\nAuthorization: Bearer YOUR_KEY\nAccept: text/event-stream\n\nevent: count\ndata: {"count":7}',
+      },
+      {
         heading: 'Create a private task',
         text: 'Use a Count and create key. Send a title of 1–240 characters. Optional fields are description, priority and dueDate (YYYY-MM-DD). The task goes to your Personal project and is assigned to you. A successful request returns HTTP 201 and the task key.',
         example:
@@ -218,7 +237,7 @@ export const guides: Guide[] = [
       },
       {
         heading: 'Resolve an error',
-        text: 'For 400, check the filter, JSON fields and date. For 401, check the site, key and expiry. For 403, check create access and your Personal project. If a key is exposed, revoke it in API keys and create a replacement.',
+        text: 'For 400, check the filter, JSON fields and date. For 401, check the site, key and expiry. For 403, check the key’s access and your project permissions. If a key is exposed, revoke it in API keys and create a replacement.',
       },
     ],
   },

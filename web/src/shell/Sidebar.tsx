@@ -8,6 +8,7 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronsUpDown,
+  Download,
   Folder,
   KeyRound,
   List,
@@ -60,10 +61,12 @@ const viewIcons: Record<TaskView, typeof ListTodo> = {
 
 export function Sidebar({
   mobileOpen = false,
+  onInstall,
   onQuickAdd,
   onMobileClose,
 }: {
   mobileOpen?: boolean;
+  onInstall?: (() => void) | undefined;
   onQuickAdd?: (() => void) | undefined;
   onMobileClose?: (() => void) | undefined;
 } = {}) {
@@ -426,6 +429,14 @@ export function Sidebar({
                 </DropdownMenu.Item>
               ) : null}
               <DropdownMenu.Separator className="menu-separator" />
+              {onInstall ? (
+                <DropdownMenu.Item className="menu-item" onSelect={onInstall}>
+                  <span className="menu-item-icon">
+                    <Download aria-hidden="true" />
+                  </span>
+                  <span className="menu-item-label">Install on Mac</span>
+                </DropdownMenu.Item>
+              ) : null}
               <DropdownMenu.Item asChild className="menu-item">
                 <a href="/docs" target="_blank" rel="noopener noreferrer">
                   <span className="menu-item-icon">

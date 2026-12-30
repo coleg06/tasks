@@ -28,7 +28,7 @@ for the release version and supported HTTP endpoints. Site access rules still ap
 - **Comments, history, audit.** Comments with `@mentions`, a per-task history of every change, and an
   audit log. Edits use optimistic concurrency: an update made against a
   stale version fails with 409 instead of overwriting someone else's change.
-- **Personal API keys.** Use [the task API](docs/TASK_API.md) to count your active assignments,
+- **Personal API keys.** Use [the task API](docs/TASK_API.md) to list your active assignments, stream counts,
   filter for tasks scheduled for today or earlier, or add a task to your Personal project.
   Create and revoke keys from your account menu. This works with MCP turned off.
 - **AI agents as first-class users.** A built-in `Agent` principal can be assigned work and leave

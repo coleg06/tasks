@@ -11,7 +11,7 @@ import { auditStatement, requireTasksSession, type TaskAppEnv } from '../tasks/a
 const input = z
   .object({
     name: z.string().trim().min(1).max(100),
-    scope: z.enum(['read', 'read_write']).default('read'),
+    scope: z.enum(['read', 'read_write', 'read_tasks']).default('read'),
     expiresInDays: z.number().int().min(1).max(365).default(90),
   })
   .strict();
@@ -48,7 +48,7 @@ export function registerPersonalTokenRoutes(app: Hono<TaskAppEnv>, kind: 'mcp' |
     const owner = c.get('taskIdentity');
     if (!owner) return c.json({ error: 'unauthorized' }, 401);
     const result = await c.env.DB.prepare(
-      `SELECT id, name, scope, created_at, expires_at, revoked_at
+      `SELECT id, name, ${mcp ? 'scope' : "CASE WHEN read_tasks = 1 THEN 'read_tasks' ELSE scope END AS scope"}, created_at, expires_at, revoked_at
        FROM ${table} WHERE user_id = ? ORDER BY created_at DESC`,
     )
       .bind(owner.user.id)
@@ -64,7 +64,8 @@ export function registerPersonalTokenRoutes(app: Hono<TaskAppEnv>, kind: 'mcp' |
     if (!owner) return c.json({ error: 'unauthorized' }, 401);
     if (!usable(c.env)) return c.json({ error: 'mcp_not_configured' }, 503);
     const parsed = input.safeParse(await c.req.json());
-    if (!parsed.success) return c.json({ error: `invalid_${label}` }, 400);
+    if (!parsed.success || (mcp && parsed.data.scope === 'read_tasks'))
+      return c.json({ error: `invalid_${label}` }, 400);
     const { name, scope, expiresInDays } = parsed.data;
     const id = crypto.randomUUID();
     const token = `${prefix}${base64Url(crypto.getRandomValues(new Uint8Array(32)))}`;
@@ -73,14 +74,15 @@ export function registerPersonalTokenRoutes(app: Hono<TaskAppEnv>, kind: 'mcp' |
     const result = await c.env.DB.batch([
       c.env.DB.prepare(
         `INSERT INTO ${table}
-         (id, user_id, name, token_hash, scope, created_at, expires_at)
-         SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM ${table} WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?) < 32`,
+         (id, user_id, name, token_hash, scope${mcp ? '' : ', read_tasks'}, created_at, expires_at)
+         SELECT ?, ?, ?, ?, ?${mcp ? '' : ', ?'}, ?, ? WHERE (SELECT COUNT(*) FROM ${table} WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?) < 32`,
       ).bind(
         id,
         owner.user.id,
         name,
         await sha256Hex(token),
-        scope,
+        scope === 'read_tasks' ? 'read' : scope,
+        ...(mcp ? [] : [Number(scope === 'read_tasks')]),
         now,
         expiresAt,
         owner.user.id,

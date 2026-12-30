@@ -92,6 +92,8 @@ describe('site API reference', () => {
       Boolean(tenantRuntimeAdapters.createTaskBackend),
     );
     expect(routes.includes('GET /api/personal/v1/tasks/count')).toBe(personal);
+    expect(routes.includes('GET /api/personal/v1/tasks')).toBe(personal);
+    expect(routes).not.toContain('GET /api/personal/v1/tasks/count/stream');
     expect(routes.includes('POST /api/personal/v1/tasks')).toBe(personal);
     expect(routes.join(' ')).not.toMatch(/agent|mcp|account|auth|admin|session|\*|ALL/);
     const reference = await (await request('/docs/reference.md')).text();

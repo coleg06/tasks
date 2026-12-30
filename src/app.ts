@@ -294,7 +294,7 @@ app.use('*', async (context, next) => {
 
 registerLocalSignIn(app);
 
-// These two endpoints authenticate only a personal bearer key. Keep them behind
+// These endpoints authenticate only a personal bearer key. Keep them behind
 // the tenant gate and independent of any accompanying browser or proxy identity.
 registerPersonalTaskRoutes(app);
 

@@ -38,8 +38,9 @@ reporting (GitHub Security Advisories), not through a public issue or pull reque
   verification is unchanged and no Google refresh token is stored. A versioned browser JWT audience
   prevents older stateless binaries from accepting new cookies without enforcing their revocations.
 - **Personal API keys.** The server stores only a hash of each key. The API checks the current
-  owner and permissions, expiry, revocation and scope. A read-only key can only count the
-  owner's active assignments. A read-and-write key can also add tasks to their Personal project.
+  owner and permissions, expiry, revocation and scope. Every key can count active assignments.
+  Only a separate **Read tasks** key exposes their contents, including descriptions.
+  Only **Count and create** keys can add tasks to the owner’s Personal project.
   Revoke unused keys in the account menu.
 - **Agents.** `/mcp` and `/api/agent/v1` use a bearer token and, in the default mode, a gateway secret. A credential is `read` or `read_write` and may expire; write requests
   carry idempotency keys and (for updates) an expected version.

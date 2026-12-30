@@ -79,6 +79,14 @@ it.each(['api', 'mcp'] as const)(
       const access = document.querySelector('select');
       if (!name || !access) throw new Error('Missing token form');
       expect(access.value).toBe('read');
+      expect([...access.options].some((option) => option.value === 'read_tasks')).toBe(api);
+      if (api) {
+        await act(async () => {
+          access.value = 'read_tasks';
+          access.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        expect(document.body.textContent).toContain('titles and descriptions');
+      }
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
           name,

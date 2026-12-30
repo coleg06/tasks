@@ -40,6 +40,22 @@ describe('SSE lifecycle and payload boundaries', () => {
     await reader.cancel();
     expect(hub.connectionCount).toBe(0);
   });
+  it('limits count streams per key and releases capacity after cancellation', async () => {
+    const hub = new SseHub();
+    const subscribe = (key = 'one') =>
+      hub.subscribeCount(new Request('https://tasks.invalid'), key, async () => 0);
+    try {
+      const streams = Array.from({ length: 4 }, () => subscribe());
+      expect(hub.connectionCount).toBe(4);
+      expect(subscribe().status).toBe(429);
+      expect(subscribe('two').status).toBe(200);
+      await streams[0]?.body?.cancel();
+      expect(subscribe().status).toBe(200);
+    } finally {
+      hub.close();
+    }
+    expect(hub.connectionCount).toBe(0);
+  });
   it('bounds slow consumers and closes revoked sessions on keepalive', async () => {
     vi.useFakeTimers();
     try {

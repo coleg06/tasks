@@ -8,9 +8,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { tenantProfile } from '../../shared/tenant-profile';
 import { app } from '../../src/app';
 import { CSRF_COOKIE } from '../../src/auth/cookies';
+import { pkceChallenge } from '../../src/auth/google';
 import { SESSION_COOKIE } from '../../src/auth/session';
 import { missingIdentityVariables } from '../../src/self-hosted/platform';
-import { type RunningSelfHostedServer, startSelfHostedServer } from '../../src/self-hosted/server';
+import {
+  createAssetFetcher,
+  type RunningSelfHostedServer,
+  startSelfHostedServer,
+} from '../../src/self-hosted/server';
 import { effectiveMigrationsDirectory } from '../support/migrations';
 import { APP_TEST_MS } from '../support/time-budgets';
 
@@ -70,11 +75,15 @@ describe.runIf(tenantProfile.key === 'default' && tenantProfile.tasks.apiMode ==
     beforeAll(async () => {
       const port = await freePort();
       base = `http://127.0.0.1:${port}`;
-      running = await startSelfHostedServer({
-        ...settings,
-        TASKS_SITE_PORT: String(port),
-        TASKS_LOCAL_SIGNUP: 'enabled',
-      });
+      running = await startSelfHostedServer(
+        {
+          ...settings,
+          TASKS_SITE_PORT: String(port),
+          TASKS_LOCAL_SIGNUP: 'enabled',
+          TASKS_NATIVE_ENABLED: 'true',
+        },
+        createAssetFetcher('web'),
+      );
     }, APP_TEST_MS);
 
     afterAll(async () => {
@@ -178,6 +187,103 @@ describe.runIf(tenantProfile.key === 'default' && tenantProfile.tasks.apiMode ==
       expect(logout.status).toBe(302);
       expect((await bootstrap(Cookie)).status).toBe(401);
       expect((await post('login', 'owner')).status).toBe(200);
+    });
+
+    it('resumes native authorization after local sign-in and requires consent before PKCE exchange', async () => {
+      const verifier = 'v'.repeat(48);
+      const parameters = {
+        redirect_uri: 'tasksapp://auth/callback',
+        state: 's'.repeat(43),
+        code_challenge: await pkceChallenge(verifier),
+      };
+      const path = '/auth/native/authorize';
+      const authorize = `${path}?${new URLSearchParams(parameters)}`;
+      const disabled = { ...running.env, TASKS_NATIVE_ENABLED: 'false' };
+      for (const route of ['/api/native/v1/discovery', authorize]) {
+        expect((await app.request(origin + route, {}, disabled)).status).toBe(404);
+      }
+      expect((await fetch(base + path)).status).toBe(400);
+      const discovery = await fetch(`${base}/api/native/v1/discovery`);
+      expect(await discovery.json()).toMatchObject({ authorizationEndpoint: path, version: 1 });
+      const signIn = await fetch(base + authorize, { redirect: 'manual' });
+      expect(signIn.status).toBe(200);
+      expect(signIn.headers.get('Cache-Control')).toBe('no-store');
+      expect(await signIn.text()).toContain('id="root"');
+      expect((await post('signup', 'Mobile')).status).toBe(201);
+      const Cookie = cookie(await post('login', 'Mobile'));
+      const consent = await fetch(base + authorize, { headers: { Cookie } });
+      const html = await consent.text();
+      expect(html).toContain('as Mobile?');
+      expect(html).toContain('Connect app');
+      const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1];
+      if (!csrf) throw new Error('Missing consent proof');
+      const connect = (proof: string) =>
+        fetch(base + path, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { Cookie, Origin: origin },
+          body: new URLSearchParams({ ...parameters, csrf: proof }),
+        });
+      expect((await connect('')).status).toBe(403);
+      const result = await connect(csrf);
+      expect(result.status).toBe(303);
+      const callback = new URL(result.headers.get('Location') ?? '');
+      expect(callback.searchParams.get('state')).toBe(parameters.state);
+      const grant = await fetch(`${base}/api/native/v1/token`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          redirect_uri: parameters.redirect_uri,
+          code: callback.searchParams.get('code'),
+          code_verifier: verifier,
+        }),
+      });
+      expect(grant.status).toBe(200);
+      const token = (await grant.json()) as { access_token: string };
+      const native = { headers: { Authorization: `Bearer ${token.access_token}` } };
+      const api = `${base}/api/native/v1`;
+      const me = await fetch(`${api}/me`, native);
+      const profile = (await me.json()) as { user: { email: string } };
+      expect(profile).toMatchObject({ permissions: ['tasks.comment', 'tasks.personal'] });
+      const response = await fetch(`${api}/task-projects`, native);
+      const { projects } = (await response.json()) as { projects: { key: string }[] };
+      expect(projects).toMatchObject([{ name: 'Personal', type: 'personal', canCreateTask: true }]);
+
+      // The iOS client sends an explicit null assignee when creating a personal task.
+      const created = await fetch(`${api}/tasks`, {
+        method: 'POST',
+        headers: {
+          ...native.headers,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': crypto.randomUUID(),
+        },
+        body: JSON.stringify({
+          projectKey: projects[0]?.key,
+          title: 'From my phone',
+          description: '',
+          status: 'not_started',
+          assigneeEmail: null,
+          priority: null,
+          dueDate: null,
+          effort: null,
+          taskTypes: [],
+        }),
+      });
+      expect(created.status).toBe(201);
+      const { task } = (await created.json()) as { task: { key: string } };
+      const mine = await fetch(`${api}/tasks?view=mine`, native);
+      expect(await mine.json()).toMatchObject({
+        tasks: [
+          {
+            key: task.key,
+            title: 'From my phone',
+            assignee: { email: profile.user.email },
+            project: { key: projects[0]?.key },
+            reference: expect.any(String),
+            version: 1,
+          },
+        ],
+      });
     });
 
     it('keeps public signups isolated across the website, directory and personal API', async () => {

@@ -563,8 +563,10 @@ D1 tracks both complete filenames independently; no checksum reconciliation is n
 Use HTTPS in production. A proxy must pass `/api/native/v1/*` directly to the application without
 interactive redirects, browser identity headers, or gateway assertions. Keep browser authentication
 on `/auth/native/*`. A trusted-upstream deployment uses its existing proxy sign-in on that path;
-a session deployment uses its own Google OAuth configuration. No OAuth client secret or gateway
-secret is installed in a native client.
+a session deployment uses its own Google OAuth configuration. On a local SQLite deployment,
+the system browser shows the usual username and password form, including registration if enabled.
+Signing in returns to **Connect Tasks app** for consent. No prior desktop sign-in is required.
+No OAuth client secret or gateway secret is installed in a native client.
 
 The protocol is version 1:
 

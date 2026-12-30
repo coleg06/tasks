@@ -197,6 +197,48 @@ async function checkLocalAccount() {
       count.ok && (await count.json()).count === 1,
       'the personal count includes the overdue task',
     );
+    check(
+      (await fetch(tasks, { headers: auth })).status === 403,
+      'a create key cannot list task details',
+    );
+    const dashboard = await fetch(keys, {
+      method: 'POST',
+      headers: browser,
+      body: JSON.stringify({ name: 'Dashboard', scope: 'read_tasks', expiresInDays: 1 }),
+    });
+    if (dashboard.status !== 201) throw Error('Dashboard key issuance failed');
+    const read = await dashboard.json();
+    const reader = { Authorization: `Bearer ${read.token}` };
+    const page = await fetch(`${tasks}?due=through_today&limit=1`, { headers: reader });
+    const list = await page.json();
+    check(
+      page.ok &&
+        list.count === 1 &&
+        list.tasks[0]?.title === 'Personal smoke' &&
+        list.tasks[0].url.startsWith(`${origin}/?task=`) &&
+        list.nextOffset === null,
+      'a dashboard key lists the assignment with a link to this installation',
+    );
+    const stream = await fetch(`${tasks}/count/stream`, {
+      headers: reader,
+      signal: AbortSignal.timeout(10000),
+    });
+    const events = stream.body.getReader();
+    try {
+      let data = '';
+      while (stream.ok && !data.includes('data:') && data.length < 1024) {
+        const frame = await events.read();
+        if (frame.done) break;
+        data += new TextDecoder().decode(frame.value);
+      }
+      check(
+        stream.ok && data.includes('event: count\ndata: {"count":1}'),
+        'live counts work over HTTP',
+      );
+    } finally {
+      await events.cancel();
+    }
+    await fetch(`${keys}/${read.id}`, { method: 'DELETE', headers: browser });
     const revoked = await fetch(`${keys}/${id}`, { method: 'DELETE', headers: browser });
     check(
       revoked.status === 204 && (await fetch(`${tasks}/count`, { headers: auth })).status === 401,

@@ -7,6 +7,7 @@ import { tenantProfile } from '../../shared/tenant-profile';
 import type { TaskAppEnv } from '../app-env';
 import { CSRF_COOKIE, issueCsrfCookie } from '../auth/cookies';
 import { base64Url, constantTimeEqual, pkceChallenge } from '../auth/google';
+import { localSignInEnabled } from '../auth/local';
 import { effectivePermissionKeys } from '../auth/permissions';
 import { usesEnvTrustedUpstream } from '../identity/auth-mode';
 import { trustedUpstreamIdentity } from '../identity/trusted-upstream';
@@ -79,15 +80,28 @@ export function registerNativeClientRoutes(app: Hono<TaskAppEnv>) {
     const identity = await requireTasksSession(c);
     if (!identity) {
       if (usesEnvTrustedUpstream(c.env)) return c.json({ error: 'unauthorized' }, 401);
+      if (localSignInEnabled(c.env)) {
+        // LocalSignIn reloads this exact URL on success. Keep the validated PKCE parameters
+        // in the browser and require a separate, authenticated consent before issuing a code.
+        const shell = await c.env.ASSETS.fetch(new URL('/', c.req.url));
+        if (!shell.ok) return c.json({ error: 'local_auth_unavailable' }, 503);
+        return c.html(await shell.text());
+      }
       return c.redirect(
         `/auth/login?${new URLSearchParams({ returnTo: c.req.path + new URL(c.req.url).search })}`,
       );
     }
     if (identity.session.act || identity.auditUserId !== identity.user.id)
       return c.json({ error: 'impersonation_not_allowed' }, 403);
+    const account = localSignInEnabled(c.env)
+      ? await c.env.DB.prepare('SELECT username FROM local_accounts WHERE user_id = ?')
+          .bind(identity.user.id)
+          .first<string>('username')
+      : identity.user.email;
+    if (!account) return c.json({ error: 'unauthorized' }, 401);
     const csrf = issueCsrfCookie(c);
     return c.html(
-      html`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect Tasks app</title><main><h1>Connect Tasks app</h1><p>Allow the native Tasks app to access this instance as ${identity.user.email}? It can read and change tasks only as your current permissions allow, for up to 30 days.</p><form method="post" action="/auth/native/authorize"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="redirect_uri" value="${callbackURI}"><input type="hidden" name="state" value="${parsed.data.state}"><input type="hidden" name="code_challenge" value="${parsed.data.code_challenge}"><button type="submit">Connect app</button></form><a href="/">Cancel</a></main></html>`,
+      html`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect Tasks app</title><main><h1>Connect Tasks app</h1><p>Allow the native Tasks app to access this instance as ${account}? It can read and change tasks only as your current permissions allow, for up to 30 days.</p><form method="post" action="/auth/native/authorize"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="redirect_uri" value="${callbackURI}"><input type="hidden" name="state" value="${parsed.data.state}"><input type="hidden" name="code_challenge" value="${parsed.data.code_challenge}"><button type="submit">Connect app</button></form><a href="/">Cancel</a></main></html>`,
     );
   });
   app.post('/auth/native/authorize', async (c) => {

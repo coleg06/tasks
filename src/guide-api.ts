@@ -25,6 +25,7 @@ export function apiReference(app: Hono<TaskAppEnv>, env: Env) {
     const unique = new Map<string, Endpoint>();
     for (const { method, path } of app.routes) {
       if (!path.startsWith(`${prefix}/`) || path.includes('*') || method === 'ALL') continue;
+      if (path.endsWith('/count/stream') && !env.REALTIME_HUB?.subscribeCount) continue;
       if (prefix === service) {
         if (method !== 'GET' && !writer) continue;
         if (
@@ -60,7 +61,7 @@ export function apiReference(app: Hono<TaskAppEnv>, env: Env) {
         guide: '/docs/api',
         enabled: personal,
         auth: 'Send your personal API key as a bearer token in the Authorization header.',
-        description: 'Count your assignments and create private tasks.',
+        description: 'Count or list your unfinished assignments and create private tasks.',
         endpoints: personal ? endpoints('/api/personal/v1') : [],
       },
       {

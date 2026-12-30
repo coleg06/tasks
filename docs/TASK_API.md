@@ -17,28 +17,56 @@ Bodies and responses are JSON. Errors are `{"error": "<code>"}` with an HTTP sta
 
 ## Personal API
 
-On a SQLite or D1 installation with migration 0038, sign in and choose **API keys** in the
-account menu. Name a key, choose **Count only** or **Count and create**, set its lifetime
+On a SQLite or D1 installation with migrations through 0039, sign in and choose **API keys** in the
+account menu. Name a key, choose **Count only**, **Read tasks** or **Count and create**, set its lifetime
 (1–365 days, default 90) and select **Create key**. Save the key immediately in your client's
 secret store. Only the hash is retained. Use a separate key for each integration. Revoke it
 from the same menu to end access on the next request.
 
 Send `Authorization: Bearer YOUR_KEY` over HTTPS. Use the origin shown under **How to connect**.
-Keep the key out of URLs. The two routes below require the key even when the caller has a
-browser session. A key cannot list task details, edit existing tasks, administer keys, or call
+Keep the key out of URLs and shared browser code. A dashboard should use its own key in a trusted
+client or server, never a workspace password. The routes below require the key even with a
+browser session. A key cannot edit existing tasks, administer keys, or call
 the Agent API. MCP can stay disabled. The portable adapter-only profile has no personal API.
 
 | Request | Result |
 | --- | --- |
 | `GET /api/personal/v1/tasks/count` | `200` with `{"count":7}` for all unfinished tasks assigned to you, including undated and future tasks |
 | `GET /api/personal/v1/tasks/count?due=through_today` | `200` with `{"count":3}` for the subset scheduled for today or earlier |
+| `GET /api/personal/v1/tasks` | `200` with a page of assignments. Requires **Read tasks**. |
+| `GET /api/personal/v1/tasks/count/stream` | Live count events on self-hosted servers with a local realtime hub |
 | `POST /api/personal/v1/tasks` | `201` with the new task's `{"key":"TASK-DA6B26E632EB"}`. Requires **Count and create**. |
 
 Both counts exclude completed, cancelled and archived tasks, archived projects, and tasks you
 cannot see. The count covers every matching task, even beyond the application's 500-row list
 limit. The filter compares the scheduled date (`dueDate`) to your saved local calendar date
 (UTC by default). The separate hard deadline (`deadlineDate`) does not affect this count.
-Only the filter shown above is accepted.
+The same optional `due=through_today` filter applies to the list and stream.
+
+To display assignments, create a **Read tasks** key. Existing keys keep their permissions.
+The list orders assignments by due date ascending (undated last), then high, medium, low
+and unset priority, then stable record order. Use `limit` (default 50, range 1–200) and
+`offset` (default 0). The total `count` covers all matches. Pass `nextOffset` as the next
+offset until it is null. Refresh from offset zero when tasks change. Repeated, invalid or
+unknown parameters return `400`.
+
+```http
+GET /api/personal/v1/tasks?limit=50&offset=0 HTTP/1.1
+Authorization: Bearer YOUR_KEY
+```
+
+```json
+{"count":1,"tasks":[{"key":"T-1","title":"Review draft","description":"","status":"not_started","priority":"high","dueDate":null,"url":"https://tasks.example.org/?task=T-1&view=open"}],"nextOffset":null}
+```
+
+For live badges, connect once from a trusted service with a **Count only** key and share
+the result with your widgets. Use an HTTP client supporting bearer headers and
+`text/event-stream`. The first `count` event contains the current `{"count":7}` value.
+Later events replace the count when it changes. Task and project updates trigger a refresh.
+A 25-second heartbeat rechecks grants and catches date changes and missed updates.
+No task details or event history are sent. Reconnect with backoff after disconnects
+and on `429` (four streams per key per server). If the stream is absent from
+`/docs/api.json` or returns `503`, poll the count endpoint instead.
 
 To create a task, send JSON. Only `title` is required. You may also provide `description`,
 `priority` and `dueDate` as defined below. For example, a client can send this request.
@@ -59,10 +87,10 @@ or hyphens. Within seven days the same account, method, path, key and request by
 the receipt. A conflicting request or an in-progress operation returns `409`.
 
 An invalid, expired or revoked key returns `401`. Disabling an owner permanently revokes their
-keys. A count-only key cannot create tasks (`403`). Current account permissions still apply.
+keys. Only **Read tasks** can list and only **Count and create** can create (`403` otherwise). Current account permissions still apply.
 The account menu uses `GET` and `POST /api/account/api-keys` and
 `DELETE /api/account/api-keys/:id`. Creation takes `name`, optional `scope` (`read` by default
-or `read_write`) and optional `expiresInDays`. There is a limit of 32 active keys per account.
+for counts, `read_tasks` for counts and listing or `read_write` for counts and creation) and optional `expiresInDays`. There is a limit of 32 active keys per account.
 These routes require the owner's browser login, with the application CSRF checks for changes.
 They are unavailable during impersonation.
 

@@ -79,6 +79,8 @@ export interface RealtimeInvalidation {
 
 export interface RealtimeHub {
   publish(event: RealtimeInvalidation): Promise<void>;
+  /** Local hub only. Never expose workspace invalidations on a personal key. */
+  subscribeCount?(request: Request, keyId: string, read: () => Promise<number | null>): Response;
   subscribe(
     request: Request,
     authorize: (event?: RealtimeInvalidation) => Promise<boolean>,

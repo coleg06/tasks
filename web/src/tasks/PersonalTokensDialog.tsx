@@ -26,7 +26,7 @@ export function PersonalTokensDialog({
   const client = personalTokens[kind];
   const noun = api ? 'key' : 'token';
   const access = api
-    ? { read: 'Count only', read_write: 'Count and create' }
+    ? { read: 'Count only', read_tasks: 'Read tasks', read_write: 'Count and create' }
     : { read: 'Read only', read_write: 'Read and write' };
   const [data, setData] = useState<Awaited<ReturnType<typeof client.list>>>();
   const [name, setName] = useState('');
@@ -76,7 +76,7 @@ export function PersonalTokensDialog({
       title={api ? 'API keys' : 'MCP tokens'}
       description={
         api
-          ? 'Let an app count your tasks or add new ones to your private Personal project.'
+          ? 'Let an app count or list your assignments, or add tasks to your Personal project.'
           : 'Connect an AI client with your Tasks permissions, including access to personal tasks.'
       }
       open
@@ -182,6 +182,7 @@ export function PersonalTokensDialog({
                 onChange={(event) => setScope(event.target.value as PersonalToken['scope'])}
               >
                 <option value="read">{access.read}</option>
+                {api ? <option value="read_tasks">{access.read_tasks}</option> : null}
                 <option value="read_write">{access.read_write}</option>
               </select>
             </label>
@@ -197,6 +198,12 @@ export function PersonalTokensDialog({
               />
             </label>
           </div>
+          {api && scope === 'read_tasks' ? (
+            <p role="status">
+              This key can count and read your unfinished assignments, including titles and
+              descriptions from shared projects. It cannot make changes.
+            </p>
+          ) : null}
           <div className="account-actions">
             <span className="account-hint">
               <ShieldCheck size={16} aria-hidden="true" />
@@ -258,6 +265,8 @@ export function PersonalTokensDialog({
                 future and undated tasks.
               </p>
               <code>GET {data.endpoint}/count?due=through_today</code>
+              <p>With Read tasks, list your unfinished assignments in due date order.</p>
+              <code>GET {data.endpoint}?limit=50</code>
               <p>With create access, send a JSON body to add a task.</p>
               <code>POST {data.endpoint}</code>
               <code>{'{"title":"Check the calendar","dueDate":"2027-01-15"}'}</code>

@@ -5,6 +5,7 @@ export class SseHub implements RealtimeHub {
   private readonly clients = new Set<{
     send(event?: RealtimeInvalidation): Promise<void>;
     close(): void;
+    countKey: string | undefined;
   }>();
 
   get connectionCount() {
@@ -12,6 +13,37 @@ export class SseHub implements RealtimeHub {
   }
 
   subscribe(request: Request, authorize: (event?: RealtimeInvalidation) => Promise<boolean>) {
+    return this.connect(request, async (event) => {
+      if (!(await authorize(event))) return event ? undefined : null;
+      return event ? `event: invalidation\ndata: ${JSON.stringify(event)}\n\n` : ': keepalive\n\n';
+    });
+  }
+
+  subscribeCount(request: Request, keyId: string, read: () => Promise<number | null>) {
+    if ([...this.clients].filter((client) => client.countKey === keyId).length >= 4) {
+      return Response.json({ error: 'stream_limit' }, { status: 429 });
+    }
+    let last: number | undefined;
+    return this.connect(
+      request,
+      async (event) => {
+        if (event?.entityType === 'comment') return;
+        const count = await read();
+        if (count === null) return null;
+        // Do not expose invalidation timing or identifiers to count-only clients.
+        if (count === last) return event ? undefined : ': keepalive\n\n';
+        last = count;
+        return `event: count\ndata: ${JSON.stringify({ count })}\n\n`;
+      },
+      keyId,
+    );
+  }
+
+  private connect(
+    request: Request,
+    frame: (event?: RealtimeInvalidation) => Promise<string | null | undefined>,
+    countKey?: string,
+  ) {
     const encoder = new TextEncoder();
     let cleanup = () => {};
     const stream = new ReadableStream<Uint8Array>(
@@ -27,27 +59,26 @@ export class SseHub implements RealtimeHub {
             this.clients.delete(client);
             if (closeStream) controller.close();
           };
+          const deliver = async (event?: RealtimeInvalidation) => {
+            if (closed) return;
+            try {
+              const data = await frame(event);
+              if (closed || data === undefined) return;
+              // Bound slow readers. Reconnection refreshes authoritative data.
+              if (data === null || (controller.desiredSize ?? 0) <= 0) return close();
+              controller.enqueue(encoder.encode(data));
+            } catch {
+              close();
+            }
+          };
+          // Serialize refreshes so a slow initial count cannot overwrite a newer one.
+          let pending = Promise.resolve();
           const client = {
             close,
-            send: async (event?: RealtimeInvalidation) => {
-              try {
-                if (!(await authorize(event))) {
-                  if (!event) close();
-                  return;
-                }
-                if (closed) return;
-                // Bound slow readers; a reconnect will refresh their query cache.
-                if ((controller.desiredSize ?? 0) <= 0) return close();
-                controller.enqueue(
-                  encoder.encode(
-                    event
-                      ? `event: invalidation\ndata: ${JSON.stringify(event)}\n\n`
-                      : ': keepalive\n\n',
-                  ),
-                );
-              } catch {
-                close();
-              }
+            countKey,
+            send(event?: RealtimeInvalidation) {
+              pending = pending.then(() => deliver(event));
+              return pending;
             },
           };
           const timer = setInterval(() => {
@@ -58,6 +89,7 @@ export class SseHub implements RealtimeHub {
           request.signal.addEventListener('abort', abort, { once: true });
           controller.enqueue(encoder.encode(': connected\n\n'));
           if (request.signal.aborted) close();
+          else if (countKey) void client.send();
         },
         cancel: () => cleanup(),
       },

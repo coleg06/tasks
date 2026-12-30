@@ -158,6 +158,9 @@ describe.skipIf(tenantProfile.tasks.apiMode !== 'legacy')(
           })
         ).status,
       ).toBe(403);
+      expect((await account('POST', { name: 'Wrong scope', scope: 'read_tasks' })).status).toBe(
+        400,
+      );
       const minted = await mint();
       const row = await server.env.DB.prepare(
         'SELECT token_hash FROM personal_mcp_tokens WHERE id = ?',

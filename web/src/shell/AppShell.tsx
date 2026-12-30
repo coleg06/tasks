@@ -8,11 +8,13 @@ import { browserDemo } from '../api/transport';
 import { useRealtimeSync } from '../api/useRealtimeSync';
 import { useOfflineSync } from '../offline/useOfflineSync';
 import { QuickAddDialog } from '../tasks/QuickAddDialog';
+import { useDesktopInstall } from './DesktopInstall';
 import { LocalSignIn } from './LocalSignIn';
 import { Sidebar } from './Sidebar';
 
 export function AppShell({ children }: { children: ReactNode }) {
   const bootstrap = useBootstrap();
+  const desktop = useDesktopInstall();
   const [embedExpired, setEmbedExpired] = useState(embedSessionExpired);
   useEffect(() => {
     const ended = () => setEmbedExpired(true);
@@ -148,7 +150,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           type="button"
         />
       ) : null}
+      {desktop.dialog}
       <Sidebar
+        onInstall={desktop.onInstall}
         onQuickAdd={
           canAdd
             ? () => {

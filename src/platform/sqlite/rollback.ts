@@ -22,6 +22,7 @@ const featureMigrations = [
   '0036_task_placements.sql',
   '0037_local_accounts.sql',
   '0038_personal_api_keys.sql',
+  '0039_personal_task_listing.sql',
 ];
 
 /** Offline rollback only. The complete pre-rollback database is retained in a required backup. */
@@ -35,7 +36,7 @@ export function rollbackTo110(
     throw new Error('Apply all migrations before rollback');
   const added = migrations.filter((m) => m.name >= '0021_').map((m) => m.name);
   if (JSON.stringify(added) !== JSON.stringify(featureMigrations)) {
-    throw new Error('Rollback supports only the bundled migration set through 0038');
+    throw new Error('Rollback supports only the bundled migration set through 0039');
   }
   // VACUUM INTO creates a consistent, complete snapshot and refuses an existing nonempty file.
   // Do this before any destructive statement; all writers/schedulers must already be stopped.

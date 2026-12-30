@@ -50,7 +50,12 @@ export function registerLocalSignIn(app: Hono<TaskAppEnv>) {
     const path = c.req.path;
     if (path.startsWith('/auth/') || path.startsWith('/api/')) {
       if (!localSignInEnabled(c.env)) return c.json({ error: 'local_auth_unavailable' }, 503);
-      if (path.startsWith('/auth/') && !path.startsWith('/auth/local/') && path !== '/auth/logout')
+      if (
+        path.startsWith('/auth/') &&
+        !path.startsWith('/auth/local/') &&
+        path !== '/auth/logout' &&
+        path !== '/auth/native/authorize'
+      )
         return c.json({ error: 'not_found' }, 404);
     }
     return next();

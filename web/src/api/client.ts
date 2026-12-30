@@ -1351,7 +1351,7 @@ export const api = {
 export type PersonalToken = {
   id: string;
   name: string;
-  scope: 'read' | 'read_write';
+  scope: 'read' | 'read_write' | 'read_tasks';
   created_at: number;
   expires_at: number;
   revoked_at: number | null;

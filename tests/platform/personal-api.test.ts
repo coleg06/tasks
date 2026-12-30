@@ -7,6 +7,7 @@ import type { Env } from '../../src/env';
 import { sha256Hex } from '../../src/mobile/assertion';
 import { SqliteDatabase } from '../../src/platform/sqlite/driver';
 import { readMigrations, runMigrations } from '../../src/platform/sqlite/migrate';
+import { SseHub } from '../../src/realtime/sse-hub';
 import { effectiveMigrationsDirectory } from '../support/migrations';
 import { D1_SLOW_MS, D1_SUITE, D1_TEST_MS } from '../support/time-budgets';
 import type { AppBackend } from './app-scenario';
@@ -91,7 +92,7 @@ for (const backend of ['sqlite', 'd1']) {
       }, D1_SLOW_MS);
       afterAll(async () => database?.dispose(), D1_TEST_MS);
 
-      it('keeps key management in the browser and credentials scoped to one owner and two routes', async () => {
+      it('keeps key management in the browser and credentials scoped to one owner and explicit grants', async () => {
         const owner = await user('owner');
         const peer = await user('peer');
         expect((await call(account, {})).status).toBe(401);
@@ -194,6 +195,108 @@ for (const backend of ['sqlite', 'd1']) {
         ).toEqual({ count: 0 });
       });
 
+      it('requires a separate read grant and lists only visible assignments in stable pages', async () => {
+        const owner = await user('dashboard');
+        const other = await user('separate');
+        const writer = bearer((await owner.mint()).token);
+        const counter = bearer((await owner.mint('read')).token);
+        const key = await owner.mint('read_tasks');
+        const reader = bearer(key.token);
+        expect((await call(tasks, owner.headers)).status).toBe(401);
+        for (const headers of [writer, counter])
+          expect((await call(tasks, headers)).status).toBe(403);
+        expect((await call(tasks, reader, { title: 'No write' })).status).toBe(403);
+        expect((await call('/api/tasks', reader)).status).toBe(401);
+        expect(await (await call(account, owner.headers)).json()).toMatchObject({
+          tokens: expect.arrayContaining([
+            expect.objectContaining({ id: key.id, scope: 'read_tasks' }),
+          ]),
+        });
+        for (const query of [
+          'due=future',
+          'limit=0',
+          'limit=201',
+          'limit=1&limit=2',
+          'offset=-1',
+          'offset=1.5',
+          'offset=9007199254740992',
+          'assignee=other',
+          'project=all',
+        ]) {
+          expect((await call(`${tasks}?${query}`, reader)).status).toBe(400);
+        }
+        await call(tasks, bearer((await other.mint()).token), { title: 'Other private task' });
+        for (const task of [
+          { title: 'Undated', priority: 'high' },
+          { title: 'Later', dueDate: '2030-08-05' },
+          { title: 'Second', dueDate: '2030-08-04', priority: 'low' },
+          { title: 'First', dueDate: '2030-08-04', priority: 'high', description: 'Details' },
+        ])
+          expect((await call(tasks, writer, task)).status).toBe(201);
+        const response = await call(`${tasks}?limit=2`, { ...other.headers, ...reader });
+        expect(response.headers.get('Cache-Control')).toContain('no-store');
+        const first = (await response.json()) as { tasks: { key: string }[] };
+        expect(first).toEqual({
+          count: 4,
+          nextOffset: 2,
+          tasks: [
+            {
+              key: expect.any(String),
+              title: 'First',
+              description: 'Details',
+              status: 'not_started',
+              priority: 'high',
+              dueDate: '2030-08-04',
+              url: `${origin}/?task=${first.tasks[0]?.key}&view=open`,
+            },
+            expect.objectContaining({ title: 'Second' }),
+          ],
+        });
+        expect(await (await call(`${tasks}?offset=2`, reader)).json()).toMatchObject({
+          count: 4,
+          nextOffset: null,
+          tasks: [{ title: 'Later' }, { title: 'Undated', dueDate: null }],
+        });
+        expect(await (await call(`${tasks}?offset=5`, reader)).json()).toEqual({
+          count: 4,
+          nextOffset: null,
+          tasks: [],
+        });
+        expect(await (await call(`${tasks}/count`, reader)).json()).toEqual({ count: 4 });
+        await call(`${account}/${key.id}`, owner.headers, undefined, 'DELETE');
+        expect((await call(tasks, reader)).status).toBe(401);
+      });
+
+      it('streams only changed counts and drops revoked keys', async () => {
+        const owner = await user('stream');
+        const key = await owner.mint('read');
+        const auth = bearer(key.token);
+        const endpoint = `${tasks}/count/stream?due=through_today`;
+        expect((await call(endpoint, auth)).status).toBe(503);
+        const hub = new SseHub();
+        env.REALTIME_HUB = hub;
+        try {
+          const response = await call(endpoint, auth);
+          expect(response.headers.get('content-type')).toContain('text/event-stream');
+          const reader = response.body?.getReader();
+          if (!reader) throw new Error('Missing stream');
+          const frame = async () => new TextDecoder().decode((await reader.read()).value);
+          expect(await frame()).toBe(': connected\n\n');
+          expect(await frame()).toBe('event: count\ndata: {"count":0}\n\n');
+          const writer = bearer((await owner.mint()).token);
+          await call(tasks, writer, { title: 'Private undated' });
+          await call(tasks, writer, { title: 'Private due', dueDate: '2020-01-01' });
+          expect(await frame()).toBe('event: count\ndata: {"count":1}\n\n');
+          await call(`${account}/${key.id}`, owner.headers, undefined, 'DELETE');
+          await call(tasks, writer, { title: 'After revocation', dueDate: '2020-01-01' });
+          expect((await reader.read()).done).toBe(true);
+          expect(hub.connectionCount).toBe(0);
+        } finally {
+          hub.close();
+          delete env.REALTIME_HUB;
+        }
+      });
+
       it('counts unfinished visible assignments through the saved local day, without the 500-row list cap', async () => {
         const owner = await user('counter');
         const auth = bearer((await owner.mint()).token);
@@ -224,6 +327,14 @@ for (const backend of ['sqlite', 'd1']) {
           .bind(owner.id, owner.id, today, tenantProfile.defaultProjectKey)
           .run();
         const count = async (filter = '') => (await call(`${tasks}/count${filter}`, auth)).json();
+        const dashboard = bearer((await owner.mint('read_tasks')).token);
+        const page = async (query = '') => (await call(tasks + query, dashboard)).json();
+        expect(await page('?due=through_today&offset=500')).toMatchObject({
+          count: 503,
+          nextOffset: null,
+          tasks: [{}, {}, {}],
+        });
+        expect(await page()).toMatchObject({ count: 505, nextOffset: 50 });
         expect(await count()).toEqual({ count: 505 });
         expect(await count('?due=through_today')).toEqual({ count: 503 });
         await env.DB.prepare(
@@ -231,11 +342,13 @@ for (const backend of ['sqlite', 'd1']) {
         )
           .bind(owner.id)
           .run();
+        expect(await page('?limit=200')).toMatchObject({ count: 506, nextOffset: 200 });
         expect(await count()).toEqual({ count: 506 });
         await env.DB.prepare("UPDATE projects SET archived_at='archived' WHERE project_key=?")
           .bind(tenantProfile.defaultProjectKey)
           .run();
         expect(await count()).toEqual({ count: 505 });
+        expect(await page()).toMatchObject({ count: 505 });
       });
 
       it('rechecks live permissions, expiry and permanent revocation on disable', async () => {
