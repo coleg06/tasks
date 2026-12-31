@@ -511,9 +511,27 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
 
                 {detail.dueTime !== undefined && tenantProfile.tasks.apiMode === 'legacy' ? (
                   <div>
-                    <dt>Time and deadline</dt>
+                    <dt>Time &amp; deadline</dt>
                     <dd>
-                      <TaskPlanningEditor key={detail.key} task={detail} />
+                      <details
+                        className="detail-planning-disclosure"
+                        open={Boolean(
+                          detail.dueTime || detail.deadlineDate || detail.durationMinutes,
+                        )}
+                      >
+                        <summary>
+                          {detail.dueTime || detail.deadlineDate || detail.durationMinutes
+                            ? [
+                                detail.dueTime,
+                                detail.durationMinutes ? `${detail.durationMinutes}m` : null,
+                                detail.deadlineDate ? `Deadline ${detail.deadlineDate}` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')
+                            : 'Add time, duration, or deadline'}
+                        </summary>
+                        <TaskPlanningEditor key={detail.key} task={detail} />
+                      </details>
                     </dd>
                   </div>
                 ) : null}
@@ -734,16 +752,18 @@ function TaskDetailSheet({ onClose, taskKey, onOpen, onTag }: TaskDetailProps) {
                 <TaskReminders taskKey={taskKey} dueDate={detail.dueDate} />
               ) : null}
               <section className="detail-section">
-                <h2>Description</h2>
-                {canEdit ? (
-                  <button
-                    type="button"
-                    className="button-quiet"
-                    onClick={() => setEditingDescription((value) => !value)}
-                  >
-                    {editingDescription ? 'Preview' : 'Edit'}
-                  </button>
-                ) : null}
+                <div className="detail-section-header">
+                  <h2>Description</h2>
+                  {canEdit ? (
+                    <button
+                      type="button"
+                      className="button-quiet"
+                      onClick={() => setEditingDescription((value) => !value)}
+                    >
+                      {editingDescription ? 'Preview' : 'Edit'}
+                    </button>
+                  ) : null}
+                </div>
                 {editingDescription && canEdit ? (
                   <InlineText
                     ariaLabel="Description"

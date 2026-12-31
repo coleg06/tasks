@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { useState } from 'react';
 import type { TaskSummary } from '../api/types';
+import { PriorityDot, StatusGlyph } from '../ui/fields';
 import './calendar.css';
 export function calendarDate(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -29,9 +30,9 @@ export function TaskCalendar({
   const [start, setStart] = useState(today);
   const days = calendarDays(start);
   const overdue = tasks.filter((t) => t.dueDate && t.dueDate < today && t.status !== 'done');
-  function move(months: number) {
+  function moveWeeks(weeks: number) {
     const date = new Date(`${start}T12:00:00`);
-    date.setMonth(date.getMonth() + months);
+    date.setDate(date.getDate() + weeks * 7);
     setStart(calendarDate(date));
   }
   function card(task: TaskSummary) {
@@ -44,7 +45,9 @@ export function TaskCalendar({
         onDragStart={(e) => e.dataTransfer.setData('application/x-tasks-key', task.key)}
         onClick={() => onOpen(task.key)}
       >
-        {task.title}
+        <StatusGlyph status={task.status} />
+        <span>{task.title}</span>
+        {task.priority ? <PriorityDot priority={task.priority} /> : null}
       </button>
     );
   }
@@ -54,9 +57,9 @@ export function TaskCalendar({
         <button
           className="button-quiet"
           type="button"
-          aria-label="Previous month"
-          title="Previous month"
-          onClick={() => move(-1)}
+          aria-label="Previous week"
+          title="Previous week"
+          onClick={() => moveWeeks(-1)}
         >
           <ChevronLeft aria-hidden="true" />
         </button>
@@ -72,17 +75,17 @@ export function TaskCalendar({
         <button
           className="button-quiet"
           type="button"
-          aria-label="Next month"
-          title="Next month"
-          onClick={() => move(1)}
+          aria-label="Next week"
+          title="Next week"
+          onClick={() => moveWeeks(1)}
         >
           <ChevronRight aria-hidden="true" />
         </button>
       </div>
       {overdue.length > 0 && (
         <section aria-label="Overdue tasks" className="calendar-overdue">
-          <strong>Overdue</strong>
-          {overdue.map(card)}
+          <strong>Overdue ({overdue.length})</strong>
+          <div className="calendar-overdue-grid">{overdue.map(card)}</div>
         </section>
       )}
       <div className="calendar-week">

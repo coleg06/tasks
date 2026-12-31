@@ -1,30 +1,38 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { Link, useMatchRoute } from '@tanstack/react-router';
 import {
-  Archive,
   ArrowLeft,
   BarChart3,
   BookOpen,
   CalendarDays,
+  CalendarRange,
   CheckCircle2,
   ChevronsUpDown,
+  CircleDot,
   Download,
   Folder,
+  Inbox,
   KeyRound,
+  Layers,
   List,
-  ListTodo,
+  type ListTodo,
   LockKeyhole,
   LogOut,
+  Megaphone,
   MonitorSmartphone,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plug,
   Plus,
   Settings,
   SlidersHorizontal,
+  Star,
+  Sun,
   UserRound,
   UserRoundCheck,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { releaseLabel } from '../../../shared/release-label';
 import { defaultRuntimeFeatures } from '../../../shared/runtime-features';
 import { tenantProfile } from '../../../shared/tenant-profile';
@@ -46,18 +54,29 @@ import { ProductivityDialog } from '../tasks/ProductivityDialog';
 import { TaskPreferencesDialog } from '../tasks/TaskPreferencesDialog';
 import { DueReminders } from '../tasks/TaskReminders';
 import { Avatar } from '../ui/fields';
+import { BrandMark } from './BrandMark';
 import { CustomizationSections } from './CustomizationSections';
 
 const viewIcons: Record<TaskView, typeof ListTodo> = {
-  inbox: Archive,
-  today: CalendarDays,
-  upcoming: CalendarDays,
-  open: ListTodo,
+  inbox: Inbox,
+  today: Sun,
+  upcoming: CalendarRange,
+  open: CircleDot,
   mine: UserRound,
-  backlog: Archive,
+  backlog: Layers,
   completed: CheckCircle2,
   all: List,
 };
+
+function readCollapsedPreference(): boolean {
+  try {
+    return (
+      typeof localStorage !== 'undefined' && localStorage.getItem('tasks:sidebar:collapsed') === '1'
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function Sidebar({
   mobileOpen = false,
@@ -80,6 +99,7 @@ export function Sidebar({
   const [integrationsOpen, setIntegrationsOpen] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [sidebarScrolling, setSidebarScrolling] = useState(false);
+  const [collapsed, setCollapsed] = useState(readCollapsedPreference);
   const signOutForm = useRef<HTMLFormElement>(null);
   const sidebarScrollIdleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const user = bootstrap.data?.user;
@@ -132,21 +152,55 @@ export function Sidebar({
   };
 
   const closeMobile = () => onMobileClose?.();
+  const toggleCollapsed = () => {
+    setCollapsed((current) => {
+      const next = !current;
+      try {
+        localStorage.setItem('tasks:sidebar:collapsed', next ? '1' : '0');
+      } catch {
+        /* Ignore storage errors in restricted environments. */
+      }
+      return next;
+    });
+  };
 
   const savedFilters = useSavedFilters();
   const favoriteProjects = projects.data?.filter((project) => project.isFavorite) ?? [];
   const favoriteFilters = savedFilters.data?.filter((filter) => filter.isFavorite) ?? [];
+  const isCollapsed = collapsed && !mobileOpen;
   return (
-    <aside className={`tasks-sidebar${mobileOpen ? ' is-mobile-open' : ''}`}>
+    <aside
+      className={`tasks-sidebar${mobileOpen ? ' is-mobile-open' : ''}${isCollapsed ? ' is-collapsed' : ''}`}
+    >
       <div
         className={`tasks-sidebar-top${sidebarScrolling ? ' is-scrolling' : ''}`}
         onScroll={markSidebarScrolling}
       >
         <div className="tasks-brand-row">
-          <div className="tasks-brand">
-            <span>{tenantProfile.organizationName}</span>
-            <strong>{tenantProfile.productName}</strong>
+          <div
+            className="tasks-brand"
+            title={`${tenantProfile.organizationName} ${tenantProfile.productName}`}
+          >
+            <BrandMark size="sm" />
+            <div className="tasks-brand-text">
+              <span>{tenantProfile.organizationName}</span>
+              <strong>{tenantProfile.productName}</strong>
+            </div>
           </div>
+          <button
+            aria-expanded={!isCollapsed}
+            aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="icon-button sidebar-collapse-button"
+            onClick={toggleCollapsed}
+            title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            type="button"
+          >
+            {isCollapsed ? (
+              <PanelLeftOpen aria-hidden="true" />
+            ) : (
+              <PanelLeftClose aria-hidden="true" />
+            )}
+          </button>
           {onMobileClose ? (
             <button
               aria-label="Close navigation"
@@ -160,8 +214,15 @@ export function Sidebar({
         </div>
 
         {onQuickAdd ? (
-          <button className="button-primary sidebar-quick-add" onClick={onQuickAdd} type="button">
-            <Plus aria-hidden="true" /> Quick add <kbd>q</kbd>
+          <button
+            className="button-primary sidebar-quick-add"
+            onClick={onQuickAdd}
+            title="Quick add (q)"
+            type="button"
+          >
+            <Plus aria-hidden="true" />
+            <span>Quick add</span>
+            <kbd>q</kbd>
           </button>
         ) : null}
         {showTaskWorkspace && (favoriteProjects.length > 0 || favoriteFilters.length > 0) ? (
@@ -169,7 +230,9 @@ export function Sidebar({
             <summary className="tasks-projects-heading">Favorites</summary>
             {favoriteProjects.map((p) => (
               <Link
+                className={onTasks && search.project === p.key ? 'is-active' : ''}
                 key={p.key}
+                onClick={closeMobile}
                 to="/"
                 search={mergeSearch({ project: p.key, filter: undefined, task: undefined })}
               >
@@ -179,7 +242,9 @@ export function Sidebar({
             ))}
             {favoriteFilters.map((f) => (
               <Link
+                className={onTasks && search.filter === f.key ? 'is-active' : ''}
                 key={f.key}
+                onClick={closeMobile}
                 to="/"
                 search={mergeSearch({
                   view: 'all',
@@ -189,7 +254,8 @@ export function Sidebar({
                   task: undefined,
                 })}
               >
-                ★ {f.name}
+                <Star aria-hidden="true" />
+                {f.name}
               </Link>
             ))}
           </details>
@@ -200,13 +266,14 @@ export function Sidebar({
             {canViewTasks && (
               <Link
                 className={onTasks && search.needsMe ? 'is-active' : ''}
+                data-view="needs-me"
                 onClick={closeMobile}
                 search={mergeSearch({ ...taskViewNavigation('mine'), needsMe: 'yes' })}
                 title="My active tasks without context, parking lot or hold labels"
                 to="/"
               >
                 <UserRoundCheck aria-hidden="true" />
-                Needs Me
+                <span className="sidebar-nav-label">Needs Me</span>
               </Link>
             )}
             {(Object.keys(viewLabels) as TaskView[]).map((view) => {
@@ -215,13 +282,16 @@ export function Sidebar({
                 <Link
                   activeOptions={{ exact: true, includeSearch: false }}
                   className={onTasks && !search.needsMe && search.view === view ? 'is-active' : ''}
+                  data-view={view}
                   key={view}
                   title={
                     view === 'open'
                       ? tenantProfile.tasks.apiMode === 'portable'
                         ? 'All unfinished tasks'
                         : 'In progress and blocked; new tasks are in Backlog'
-                      : undefined
+                      : isCollapsed
+                        ? viewLabels[view]
+                        : undefined
                   }
                   onClick={closeMobile}
                   search={mergeSearch({
@@ -232,7 +302,7 @@ export function Sidebar({
                   to="/"
                 >
                   <Icon aria-hidden="true" />
-                  {viewLabels[view]}
+                  <span className="sidebar-nav-label">{viewLabels[view]}</span>
                 </Link>
               );
             })}
@@ -260,7 +330,7 @@ export function Sidebar({
               search={{ view: 'open' }}
               to="/events"
             >
-              <CalendarDays aria-hidden="true" /> Events & promotion
+              <Megaphone aria-hidden="true" /> Events & promotion
             </Link>
             {canViewAnalytics ? (
               <Link
@@ -304,8 +374,20 @@ export function Sidebar({
 
             {nestedProjects(projects.data ?? []).map(({ project, depth }) => (
               <Link
-                className={onTasks && search.project === project.key ? 'is-active' : ''}
-                style={{ paddingLeft: `${12 + depth * 16}px` }}
+                className={[
+                  onTasks && search.project === project.key ? 'is-active' : '',
+                  depth > 0 ? 'is-nested' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                style={
+                  depth > 0
+                    ? ({
+                        paddingLeft: `${8 + depth * 14}px`,
+                        '--tree-depth': depth,
+                      } as CSSProperties)
+                    : undefined
+                }
                 key={project.key}
                 onClick={closeMobile}
                 search={mergeSearch({

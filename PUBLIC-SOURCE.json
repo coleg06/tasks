@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "exportFormat": "reviewed-unrelated-history-snapshot",
-  "version": "1.23.0",
+  "version": "1.23.1",
   "source": {
-    "commit": "e2b7f03e585caac6041aa116a7b299572570c83f",
-    "tree": "c7406f1703ed8c58bd56debdb19267fcdd4a0df2"
+    "commit": "d4f30aa1810727433b7d9f5c294fc924b3bbb475",
+    "tree": "8d3e76b8f8d63f0bbcb9325e3e1880ef440b69ca"
   }
 }

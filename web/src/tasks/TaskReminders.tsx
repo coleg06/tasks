@@ -51,6 +51,7 @@ export function TaskReminders({ taskKey, dueDate }: { taskKey: string; dueDate: 
       <p>Personal reminders. Date-only task deadlines use midnight UTC for “before due”.</p>
       <div className="reminder-actions">
         <button
+          className="button-quiet"
           type="button"
           disabled={change.isPending}
           onClick={() => absolute(new Date(Date.now() + 3600000).toISOString())}
@@ -58,6 +59,7 @@ export function TaskReminders({ taskKey, dueDate }: { taskKey: string; dueDate: 
           In 1 hour
         </button>
         <button
+          className="button-quiet"
           type="button"
           disabled={change.isPending}
           onClick={() => absolute(tomorrowAtNine())}
@@ -65,6 +67,7 @@ export function TaskReminders({ taskKey, dueDate }: { taskKey: string; dueDate: 
           Tomorrow 9:00 AM
         </button>
         <button
+          className="button-quiet"
           type="button"
           disabled={!dueDate || change.isPending}
           onClick={() => change.mutate({ data: { kind: 'before_due', offsetMinutes: 30 } })}
@@ -73,6 +76,7 @@ export function TaskReminders({ taskKey, dueDate }: { taskKey: string; dueDate: 
         </button>
       </div>
       <form
+        className="reminder-form"
         onSubmit={(event) => {
           event.preventDefault();
           if (custom) absolute(new Date(custom).toISOString());
@@ -87,7 +91,7 @@ export function TaskReminders({ taskKey, dueDate }: { taskKey: string; dueDate: 
             onChange={(event) => setCustom(event.target.value)}
           />
         </label>
-        <button type="submit" disabled={!custom || change.isPending}>
+        <button className="button-primary" type="submit" disabled={!custom || change.isPending}>
           Add reminder
         </button>
       </form>
@@ -95,7 +99,7 @@ export function TaskReminders({ taskKey, dueDate }: { taskKey: string; dueDate: 
         <p role="alert">Could not update reminders. Try again.</p>
       ) : null}
       {(query.data?.reminders ?? []).map((reminder) => (
-        <div key={reminder.reminder_key}>
+        <div className="reminder-row" key={reminder.reminder_key}>
           <span>
             {reminder.effective_at
               ? new Date(reminder.effective_at).toLocaleString()
@@ -104,6 +108,7 @@ export function TaskReminders({ taskKey, dueDate }: { taskKey: string; dueDate: 
           </span>
           {(['+15m', '+1h', 'tomorrow'] as const).map((snooze) => (
             <button
+              className="button-quiet"
               key={snooze}
               type="button"
               disabled={change.isPending}
@@ -115,6 +120,7 @@ export function TaskReminders({ taskKey, dueDate }: { taskKey: string; dueDate: 
             </button>
           ))}
           <button
+            className="button-danger"
             type="button"
             disabled={change.isPending}
             onClick={() => change.mutate({ method: 'DELETE', key: reminder.reminder_key })}
@@ -157,6 +163,7 @@ export function DueReminders() {
           <span>{reminder.title}</span>
           <a href={`/?task=${encodeURIComponent(reminder.task_key ?? '')}`}>Open Task</a>
           <button
+            className="button-quiet"
             type="button"
             disabled={change.isPending}
             onClick={() => change.mutate({ reminder, dismiss: false })}
@@ -164,6 +171,7 @@ export function DueReminders() {
             Snooze 15m
           </button>
           <button
+            className="button-quiet"
             type="button"
             disabled={change.isPending}
             onClick={() => change.mutate({ reminder, dismiss: true })}

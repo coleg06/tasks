@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router';
+import { Plus, Star } from 'lucide-react';
 import { useState } from 'react';
 import { evaluateFilterQuery, parseFilterQuery } from '../../../shared/filter-query';
 import { customizationColor, PROJECT_COLORS } from '../../../shared/project-customization';
@@ -12,9 +13,10 @@ import {
   useSavedFilters,
 } from '../api/customization';
 import { useBootstrap, useTasks } from '../api/queries';
-import { mergeSearch } from '../router';
+import { mergeSearch, useTasksSearch } from '../router';
 import { Modal } from '../ui/Modal';
 export function CustomizationSections() {
+  const search = useTasksSearch();
   const labels = useLabels();
   const archived = useArchivedProjects();
   const filters = useSavedFilters();
@@ -56,14 +58,22 @@ export function CustomizationSections() {
     <>
       <details className="tasks-projects" open>
         <summary className="tasks-projects-heading">
-          Labels{' '}
-          <button type="button" aria-label="Create label" onClick={() => edit('label', null)}>
-            +
+          <span>Labels</span>
+          <button
+            type="button"
+            aria-label="Create label"
+            onClick={(event) => {
+              event.preventDefault();
+              edit('label', null);
+            }}
+          >
+            <Plus aria-hidden="true" />
           </button>
         </summary>
         {labels.data?.map((l) => (
           <div className="sidebar-saved-item" key={l.id}>
             <Link
+              className={search.label === String(l.id) ? 'is-active' : ''}
               to="/"
               search={mergeSearch({
                 label: String(l.id),
@@ -72,9 +82,15 @@ export function CustomizationSections() {
                 task: undefined,
               })}
             >
-              <span style={{ color: customizationColor(l.color) }}>●</span> {l.name}
+              <span
+                aria-hidden="true"
+                className="sidebar-color-dot"
+                style={{ color: customizationColor(l.color) }}
+              />
+              {l.name}
             </Link>
             <button
+              className="sidebar-item-edit"
               type="button"
               aria-label={`Edit label ${l.name}`}
               onClick={() => edit('label', l)}
@@ -86,18 +102,22 @@ export function CustomizationSections() {
       </details>
       <details className="tasks-projects" open>
         <summary className="tasks-projects-heading">
-          Saved Filters{' '}
+          <span>Saved Filters</span>
           <button
             type="button"
             aria-label="Create saved filter"
-            onClick={() => edit('filter', null)}
+            onClick={(event) => {
+              event.preventDefault();
+              edit('filter', null);
+            }}
           >
-            +
+            <Plus aria-hidden="true" />
           </button>
         </summary>
         {filters.data?.map((f) => (
           <div className="sidebar-saved-item" key={f.key}>
             <Link
+              className={search.filter === f.key ? 'is-active' : ''}
               to="/"
               search={mergeSearch({
                 filter: f.key,
@@ -107,10 +127,19 @@ export function CustomizationSections() {
                 task: undefined,
               })}
             >
-              <span style={{ color: customizationColor(f.color) }}>{f.isFavorite ? '★' : '●'}</span>{' '}
+              {f.isFavorite ? (
+                <Star aria-hidden="true" style={{ color: customizationColor(f.color) }} />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="sidebar-color-dot"
+                  style={{ color: customizationColor(f.color) }}
+                />
+              )}
               {f.name}
             </Link>
             <button
+              className="sidebar-item-edit"
               type="button"
               aria-label={`Edit filter ${f.name}`}
               onClick={() => edit('filter', f)}
@@ -124,9 +153,10 @@ export function CustomizationSections() {
         <details className="tasks-projects">
           <summary className="tasks-projects-heading">Archived projects</summary>
           {archived.data.map((p) => (
-            <div key={p.key}>
-              {p.name}{' '}
+            <div className="sidebar-archived-item" key={p.key}>
+              <span>{p.name}</span>
               <button
+                className="button-quiet"
                 type="button"
                 disabled={mutation.isPending}
                 onClick={() =>
@@ -233,6 +263,7 @@ export function CustomizationSections() {
           </button>
           {current ? (
             <button
+              className="button-danger"
               type="button"
               disabled={mutation.isPending}
               onClick={() =>

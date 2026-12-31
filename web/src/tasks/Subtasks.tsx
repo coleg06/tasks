@@ -73,7 +73,7 @@ export function Subtasks({
       {portable && children.isError ? (
         <p role="alert">
           Could not load sub-tasks.{' '}
-          <button type="button" onClick={() => void children.refetch()}>
+          <button className="button-quiet" type="button" onClick={() => void children.refetch()}>
             Retry
           </button>
         </p>
@@ -105,7 +105,7 @@ export function Subtasks({
               }
             />
           )}
-          <button type="button" onClick={() => onOpen(child.key)}>
+          <button className="subtask-open-button" type="button" onClick={() => onOpen(child.key)}>
             {portable ? `${child.reference} · ` : ''}
             {child.title}
           </button>
@@ -113,6 +113,7 @@ export function Subtasks({
       ))}
       {canCreate ? (
         <form
+          className="subtask-add-form"
           onSubmit={(e) => {
             e.preventDefault();
             if (title.trim() && !create.isPending) create.mutate();
@@ -129,7 +130,11 @@ export function Subtasks({
             }}
             maxLength={240}
           />
-          <button disabled={!title.trim() || create.isPending} type="submit">
+          <button
+            className="button-quiet"
+            disabled={!title.trim() || create.isPending}
+            type="submit"
+          >
             Add sub-task
           </button>
         </form>

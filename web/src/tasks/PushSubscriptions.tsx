@@ -42,7 +42,12 @@ export function PushSubscriptions() {
   return (
     <section>
       <h3>Push subscriptions</h3>
-      <button type="button" disabled={register.isPending} onClick={() => register.mutate()}>
+      <button
+        className="button-quiet"
+        type="button"
+        disabled={register.isPending}
+        onClick={() => register.mutate()}
+      >
         Register existing browser subscription
       </button>
       {register.isError ? (
@@ -60,6 +65,7 @@ export function PushSubscriptions() {
         <div key={subscription.subscription_key}>
           {subscription.device_label || subscription.channel}
           <button
+            className="button-danger"
             type="button"
             disabled={revoke.isPending}
             onClick={() => revoke.mutate(subscription.subscription_key)}

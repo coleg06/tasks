@@ -3,6 +3,8 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskSummary } from '../../web/src/api/types';
+import { BrandMark } from '../../web/src/shell/BrandMark';
+import { TaskCalendar } from '../../web/src/tasks/TaskCalendar';
 import { TaskRow } from '../../web/src/tasks/TaskRow';
 import { dueTone, formatDue, isoDateOffset } from '../../web/src/ui/fields';
 
@@ -165,5 +167,49 @@ it('selects a task with an accessible checkbox and preserves Shift-click', () =>
   expect(checkbox?.getAttribute('aria-label')).toContain('Select Prepare release checklist');
   act(() => checkbox?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })));
   expect(onSelect).toHaveBeenCalledWith(true);
+  act(() => root.unmount());
+});
+
+it('renders the tenant-neutral BrandMark SVG in compact and large sizes', () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  act(() => root.render(createElement(BrandMark, { size: 'lg' })));
+  const svg = host.querySelector('svg.brand-mark.is-lg');
+  expect(svg).not.toBeNull();
+  expect(svg?.getAttribute('width')).toBe('40');
+  expect(svg?.getAttribute('aria-hidden')).toBe('true');
+  act(() => root.unmount());
+});
+
+it('steps the 7-day task calendar by one week on previous/next controls', () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  act(() =>
+    root.render(
+      createElement(TaskCalendar, {
+        tasks: [],
+        canEdit: () => true,
+        onOpen: vi.fn(),
+        onReschedule: vi.fn(),
+        onCreate: vi.fn(),
+      }),
+    ),
+  );
+  const input = host.querySelector<HTMLInputElement>('input[type="date"]');
+  const initialStart = input?.value ?? '';
+  const nextWeek = host.querySelector<HTMLButtonElement>('button[aria-label="Next week"]');
+  const prevWeek = host.querySelector<HTMLButtonElement>('button[aria-label="Previous week"]');
+  expect(nextWeek).not.toBeNull();
+  expect(prevWeek).not.toBeNull();
+  act(() => nextWeek?.click());
+  const afterNext = input?.value ?? '';
+  const deltaDays = Math.round(
+    (new Date(`${afterNext}T12:00:00Z`).getTime() -
+      new Date(`${initialStart}T12:00:00Z`).getTime()) /
+      86_400_000,
+  );
+  expect(deltaDays).toBe(7);
+  act(() => prevWeek?.click());
+  expect(input?.value).toBe(initialStart);
   act(() => root.unmount());
 });

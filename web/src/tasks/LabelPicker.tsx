@@ -13,8 +13,8 @@ export function LabelPicker({
 }) {
   const labels = useLabels();
   return (
-    <fieldset disabled={disabled}>
-      <legend>Labels</legend>
+    <fieldset className="label-picker" disabled={disabled}>
+      <legend className="sr-only">Labels</legend>
       {(labels.data ?? [])
         .filter((l) => !workspaceKey || l.workspaceKey === workspaceKey)
         .map((l) => (
@@ -39,7 +39,9 @@ export function LabelPicker({
             {l.name}
           </label>
         ))}
-      {!labels.data?.length ? <small>Create labels in the sidebar.</small> : null}
+      {!labels.data?.length ? (
+        <small className="label-picker-empty">Create labels in the sidebar.</small>
+      ) : null}
     </fieldset>
   );
 }

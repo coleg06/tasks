@@ -2,6 +2,7 @@ import { BookOpen, Eye, EyeOff, LogIn, UserPlus } from 'lucide-react';
 import { useState } from 'react';
 import { tenantProfile } from '../../../shared/tenant-profile';
 import { ApiError, request } from '../api/client';
+import { BrandMark } from './BrandMark';
 
 function errorText(error: unknown, signup: boolean) {
   if (error instanceof ApiError) {
@@ -27,6 +28,7 @@ export function LocalSignIn({ allowSignup }: { allowSignup: boolean }) {
   return (
     <main className="tasks-signin local-signin">
       <div>
+        <BrandMark size="lg" />
         <span>{tenantProfile.productName}</span>
         <h1>{signup ? 'Create your account' : 'Sign in'}</h1>
         <form

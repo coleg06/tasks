@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.23.1
+
+- Refine the web workspace, in-browser demo, and documentation styling with unified neutral-slate surfaces, consistent spacing and radii, dark-mode semantic accents, and a tenant-neutral brand mark across the sidebar, mobile bar, and sign-in screens.
+- Add a collapsible desktop sidebar rail, distinct selective-color view icons, connected nested project tree lines, active states and hover edit controls for labels and saved filters, and styled buttons across reminders, subtasks, attachments, sections, and bulk actions.
+- Improve task view ergonomics with recessed pill view switchers, calmer Kanban cards at rest, flattened sprint backlog rows, 7-day calendar week navigation with status and priority indicators, a collapsible task-detail planning disclosure, and clearer analytics metric hierarchy.
+- Update the transitive `ws` override to `8.23.4`.
+
 ## 1.23.0
 
 - Use a new **Read tasks** API key to list your unfinished assignments with due dates, descriptions and links. Apply migration 0039. Existing keys retain their permissions.

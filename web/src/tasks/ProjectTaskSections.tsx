@@ -110,7 +110,7 @@ export function ProjectTaskSections({
         <details open key={section.key ?? 'unsectioned'} className="project-section">
           <summary>{section.name}</summary>
           {canEdit && section.key ? (
-            <details>
+            <details className="project-section-manage">
               <summary aria-label={`Manage ${section.name}`}>Manage section</summary>
               <form
                 onSubmit={(e) => {
@@ -126,14 +126,17 @@ export function ProjectTaskSections({
                   required
                   maxLength={120}
                 />
-                <button type="submit">Rename</button>
+                <button className="button-quiet" type="submit">
+                  Rename
+                </button>
+                <button
+                  className="button-danger"
+                  type="button"
+                  onClick={() => save.mutate({ key: section.key, archived: true })}
+                >
+                  Archive section
+                </button>
               </form>
-              <button
-                type="button"
-                onClick={() => save.mutate({ key: section.key, archived: true })}
-              >
-                Archive section
-              </button>
             </details>
           ) : null}
           <fieldset
@@ -171,6 +174,7 @@ export function ProjectTaskSections({
                   {canEdit && sort === 'manual' ? (
                     <div className="task-order-actions">
                       <button
+                        className="icon-button"
                         type="button"
                         aria-label={`Move ${task.title} up`}
                         disabled={index === 0}
@@ -179,6 +183,7 @@ export function ProjectTaskSections({
                         ↑
                       </button>
                       <button
+                        className="icon-button"
                         type="button"
                         aria-label={`Move ${task.title} down`}
                         disabled={index === siblings.length - 1}
@@ -214,6 +219,7 @@ export function ProjectTaskSections({
                   maxLength={240}
                 />
                 <button
+                  className="button-quiet"
                   type="submit"
                   disabled={add.isPending || !titles[section.key ?? '']?.trim()}
                 >
@@ -226,6 +232,7 @@ export function ProjectTaskSections({
       ))}
       {canEdit ? (
         <form
+          className="project-section-add-form"
           onSubmit={(e) => {
             e.preventDefault();
             if (name.trim()) save.mutate({ key: null, name: name.trim() });
@@ -238,7 +245,7 @@ export function ProjectTaskSections({
             onChange={(e) => setName(e.target.value)}
             maxLength={120}
           />
-          <button type="submit" disabled={save.isPending || !name.trim()}>
+          <button className="button-quiet" type="submit" disabled={save.isPending || !name.trim()}>
             Add section
           </button>
         </form>

@@ -8,6 +8,7 @@ import { browserDemo } from '../api/transport';
 import { useRealtimeSync } from '../api/useRealtimeSync';
 import { useOfflineSync } from '../offline/useOfflineSync';
 import { QuickAddDialog } from '../tasks/QuickAddDialog';
+import { BrandMark } from './BrandMark';
 import { useDesktopInstall } from './DesktopInstall';
 import { LocalSignIn } from './LocalSignIn';
 import { Sidebar } from './Sidebar';
@@ -122,6 +123,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     return (
       <div className="tasks-signin">
         <div>
+          <BrandMark size="lg" />
           <span>{tenantProfile.organizationName}</span>
           <strong>{tenantProfile.productName}</strong>
           <p>Sign in with your {tenantProfile.identity.providerLabel} account to continue.</p>
@@ -187,6 +189,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Menu aria-hidden="true" />
           </button>
           <span className="mobile-shell-brand">
+            <BrandMark size="sm" />
             <strong>{tenantProfile.productName}</strong>
           </span>
         </div>
@@ -214,6 +217,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             {offline.pending ? ` · ${offline.pending} pending` : ''}
             {offline.failed ? (
               <button
+                className="button-quiet"
                 type="button"
                 onClick={() => window.dispatchEvent(new Event('offline-retry'))}
               >

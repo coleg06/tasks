@@ -55,6 +55,7 @@ export function TaskAttachments({
           </small>
           {canEdit && (
             <button
+              className="icon-button"
               type="button"
               disabled={busy}
               aria-label={`Delete ${file.filename}`}
@@ -88,6 +89,7 @@ export function TaskAttachments({
             }}
           />
           <button
+            className="button-quiet"
             type="button"
             disabled={busy || attachments.length >= 25}
             onClick={() => input.current?.click()}

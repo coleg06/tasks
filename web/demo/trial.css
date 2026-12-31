@@ -8,11 +8,12 @@ body {
 .trial-bar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   min-height: 46px;
   padding: 6px 18px;
-  background: #11263a;
-  color: #e5f1ff;
+  background: #0e141c;
+  border-bottom: 1px solid #2a3746;
+  color: #eaf1f8;
   font-size: 13px;
 }
 .trial-bar a,
@@ -22,47 +23,58 @@ body {
   gap: 7px;
   color: inherit;
   text-decoration: none;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
 }
 .trial-bar a:hover {
   text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .trial-bar :focus-visible {
-  outline: 2px solid #8cdeff;
+  outline: 2px solid #7dd3fc;
   outline-offset: 3px;
 }
 .trial-home {
   font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
 }
 .trial-mode {
-  background: #ccf7e4;
-  color: #135745;
-  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #132e24;
+  border: 1px solid #1e4f3c;
+  color: #58cc8e;
+  border-radius: 999px;
   font-size: 11px;
-  letter-spacing: 0.06em;
-  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-weight: 600;
   text-transform: uppercase;
-  padding: 3px 7px;
+  padding: 2px 9px;
 }
 .trial-note {
-  color: #c6d6e6;
+  color: #9db0c2;
 }
 .trial-bar nav {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 14px;
 }
 .trial-bar button {
-  border: 1px solid #7391aa;
-  background: transparent;
+  border: 1px solid #3f5060;
+  background: #18212d;
   padding: 5px 11px;
   border-radius: 6px;
   font-size: 13px;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 .trial-bar button:hover {
-  background: #274360;
+  background: #243242;
+  border-color: #5a7086;
 }
 .trial-load {
   height: 100%;

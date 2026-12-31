@@ -381,7 +381,11 @@ export function QuickAddDialog({
         {projectsQuery.isError ? (
           <p role="alert">
             Unable to load projects.{' '}
-            <button type="button" onClick={() => void projectsQuery.refetch()}>
+            <button
+              className="button-quiet"
+              type="button"
+              onClick={() => void projectsQuery.refetch()}
+            >
               Try again
             </button>
           </p>
@@ -389,7 +393,11 @@ export function QuickAddDialog({
         {assigneesQuery.isError ? (
           <p role="alert">
             Unable to load assignees.{' '}
-            <button type="button" onClick={() => void assigneesQuery.refetch()}>
+            <button
+              className="button-quiet"
+              type="button"
+              onClick={() => void assigneesQuery.refetch()}
+            >
               Try again
             </button>
           </p>

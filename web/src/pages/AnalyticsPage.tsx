@@ -23,15 +23,23 @@ function Metric({
   icon: Icon,
   label,
   metric,
+  primary = false,
+  tone = 'accent',
 }: {
   icon: typeof Clock3;
   label: string;
   metric: WorkflowDurationMetric;
+  primary?: boolean;
+  tone?: 'accent' | 'info' | 'warning' | 'violet';
 }) {
   return (
-    <article className="analytics-metric">
-      <Icon aria-hidden="true" />
-      <span>{label}</span>
+    <article className={`analytics-metric${primary ? ' is-primary' : ''}`}>
+      <div className="analytics-metric-head">
+        <span className={`analytics-metric-icon tone-${tone}`}>
+          <Icon aria-hidden="true" />
+        </span>
+        <span className="analytics-metric-label">{label}</span>
+      </div>
       <strong>{duration(metric.averageHours)}</strong>
       <small>
         Median {duration(metric.medianHours)} · {metric.sampleSize} completed
@@ -98,21 +106,26 @@ export function AnalyticsPage() {
                   icon={Workflow}
                   label="Event request to ready"
                   metric={analytics.metrics.eventLeadTime}
+                  primary
+                  tone="accent"
                 />
                 <Metric
                   icon={ListChecks}
                   label="Event task turnaround"
                   metric={analytics.metrics.eventTaskLeadTime}
+                  tone="info"
                 />
                 <Metric
                   icon={Clock3}
                   label="General task turnaround"
                   metric={analytics.metrics.standardTaskLeadTime}
+                  tone="warning"
                 />
                 <Metric
                   icon={Image}
                   label="Deliverable to approval"
                   metric={analytics.metrics.deliverableApprovalTime}
+                  tone="violet"
                 />
               </section>
               <section className="analytics-grid">
@@ -125,13 +138,30 @@ export function AnalyticsPage() {
                   </header>
                   <div className="analytics-phase-list">
                     {analytics.phases.length ? (
-                      analytics.phases.map((phase) => (
-                        <div key={phase.phase}>
-                          <span>{phase.phase.replaceAll('_', ' ')}</span>
-                          <strong>{duration(phase.averageHours)}</strong>
-                          <small>{phase.sampleSize} completed</small>
-                        </div>
-                      ))
+                      (() => {
+                        const maxPhaseHours = Math.max(
+                          1,
+                          ...analytics.phases.map((item) => item.averageHours ?? 0),
+                        );
+                        return analytics.phases.map((phase) => {
+                          const widthPct =
+                            phase.averageHours !== null
+                              ? Math.max(6, Math.round((phase.averageHours / maxPhaseHours) * 100))
+                              : 0;
+                          return (
+                            <div key={phase.phase}>
+                              <span>{phase.phase.replaceAll('_', ' ')}</span>
+                              <strong>{duration(phase.averageHours)}</strong>
+                              {widthPct > 0 ? (
+                                <div className="analytics-phase-bar" aria-hidden="true">
+                                  <span style={{ width: `${widthPct}%` }} />
+                                </div>
+                              ) : null}
+                              <small>{phase.sampleSize} completed</small>
+                            </div>
+                          );
+                        });
+                      })()
                     ) : (
                       <p>Phase timing will appear as event tasks are completed.</p>
                     )}

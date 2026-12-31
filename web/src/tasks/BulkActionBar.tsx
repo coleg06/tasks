@@ -78,7 +78,11 @@ export function BulkActionBar({
       <strong>{tasks.length} selected</strong>
       <fieldset disabled={mutation.isPending}>
         <legend className="sr-only">Actions for selected tasks</legend>
-        <button type="button" onClick={() => mutation.mutate({ kind: 'status', status: 'done' })}>
+        <button
+          className="button-primary"
+          type="button"
+          onClick={() => mutation.mutate({ kind: 'status', status: 'done' })}
+        >
           Complete
         </button>
         <DuePicker
@@ -215,6 +219,7 @@ export function BulkActionBar({
           </>
         ) : null}
         <button
+          className="button-danger"
           type="button"
           disabled={!canEditHomes}
           onClick={() => mutation.mutate({ kind: 'archive' })}
@@ -222,7 +227,7 @@ export function BulkActionBar({
           Archive
         </button>
       </fieldset>
-      <button type="button" onClick={onClear}>
+      <button className="button-quiet" type="button" onClick={onClear}>
         Clear selection
       </button>
       {mutation.isError ? <span role="alert">Could not update tasks. Try again.</span> : null}

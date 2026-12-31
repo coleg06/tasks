@@ -1,36 +1,53 @@
 :root {
   color-scheme: light dark;
-  --paper: #ffffff;
-  --ink: #15263c;
-  --copy: #42546a;
-  --muted: #576b80;
-  --rule: #dfe7ef;
-  --inset: #f5f8fb;
-  --hover: #eaf3fc;
-  --link: #145a91;
-  --code: #162539;
+  --paper: #fbfcfd;
+  --raised: #ffffff;
+  --header-bg: rgb(251 252 253 / 86%);
+  --ink: #102033;
+  --copy: #33485e;
+  --muted: #506274;
+  --subtle: #788b9e;
+  --rule: #d9e3ec;
+  --rule-subtle: #e6edf4;
+  --rule-strong: #bfd0e0;
+  --inset: #f4f8fb;
+  --hover: #eaf1fb;
+  --link: #2457a6;
+  --code: #0e141c;
   --code-text: #daf1ff;
+  --shadow-xs: 0 1px 2px rgb(16 32 51 / 5%);
+  --shadow-card: 0 1px 2px rgb(16 32 51 / 4%), 0 8px 24px -8px rgb(16 32 51 / 7%);
   font:
-    16px / 1.65 ui-sans-serif,
+    16px / 1.6 Geist,
+    ui-sans-serif,
     -apple-system,
     BlinkMacSystemFont,
     "Segoe UI",
     sans-serif;
   color: var(--ink);
   background: var(--paper);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #101822;
-    --ink: #edf5ff;
-    --copy: #c1cedb;
-    --muted: #9aafc3;
-    --rule: #2b394a;
-    --inset: #172330;
-    --hover: #1b344e;
-    --link: #8acbff;
-    --code: #090f18;
+    --paper: #0e141c;
+    --raised: #18212d;
+    --header-bg: rgb(14 20 28 / 84%);
+    --ink: #eaf1f8;
+    --copy: #cad6e2;
+    --muted: #9db0c2;
+    --subtle: #738699;
+    --rule: #2a3746;
+    --rule-subtle: #1f2b38;
+    --rule-strong: #3f5060;
+    --inset: #131b25;
+    --hover: #14283c;
+    --link: #7dd3fc;
+    --code: #090e15;
+    --shadow-xs: 0 1px 2px rgb(0 0 0 / 30%);
+    --shadow-card: 0 1px 2px rgb(0 0 0 / 34%), 0 10px 28px -10px rgb(0 0 0 / 48%);
   }
 }
 
@@ -67,10 +84,12 @@ a:hover {
 }
 header {
   position: sticky;
-  z-index: 1;
+  z-index: 10;
   top: 0;
-  background: var(--paper);
-  border-bottom: 1px solid var(--rule);
+  background: var(--header-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--rule-subtle);
 }
 header > div,
 .layout {
@@ -253,10 +272,14 @@ p {
   padding: 18px;
   font-size: 14px;
   line-height: 1.5;
-  background: linear-gradient(145deg, var(--inset), var(--paper));
+  background: var(--raised);
+  box-shadow: var(--shadow-card);
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
 }
 .cards a:hover {
-  border-color: var(--link);
+  border-color: var(--rule-strong);
 }
 .cards svg {
   display: block;

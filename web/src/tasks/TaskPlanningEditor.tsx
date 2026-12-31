@@ -116,6 +116,7 @@ export function TaskPlanningEditor({ task }: { task: TaskDetail }) {
             <p>Waiting for the latest task to refresh.</p>
           )}
           <button
+            className="button-quiet"
             type="button"
             onClick={() => {
               setDraft({});
@@ -126,6 +127,7 @@ export function TaskPlanningEditor({ task }: { task: TaskDetail }) {
             Discard edits and use latest planning
           </button>
           <button
+            className="button-quiet"
             type="button"
             disabled={!newer}
             onClick={() => {
